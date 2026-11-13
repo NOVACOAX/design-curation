@@ -97,9 +97,36 @@ test('writeRef round-trips and the body is regenerated', async () => {
 test('writeRef validates and leaves no temp files behind', async () => {
   const a = await stillpage();
   const bad = { fm: { ...a.fm, category: 'nope' } as never, dir: a.dir };
-  await expect(writeRef(bad)).rejects.toThrow();
+  await expect(writeRef(bad)).rejects.toThrow(/category/);
   await writeRef(a);
   expect(await fs.readdir(a.dir)).toEqual(expect.not.arrayContaining([expect.stringMatching(/tmp/)]));
+});
+
+test('createRef with invalid input leaves no folder and does not use up an id', async () => {
+  await expect(
+    createRef({ category: 'nope' as never, title: 'Bad', source: { kind: 'link', platform: 'website', url: 'https://x.test' } }),
+  ).rejects.toThrow(/category/);
+  expect(await listRefs()).toEqual({ refs: [], errors: [] });
+  await expect(fs.stat(paths().refs).then(() => fs.readdir(paths().refs), () => [])).resolves.toEqual([]);
+  expect((await stillpage()).fm.id).toBe(1);
+});
+
+test('trashRef can trash a ref whose ref.md is broken or missing', async () => {
+  await stillpage();
+  const broken = path.join(paths().refs, '0002-broken');
+  await fs.mkdir(broken, { recursive: true });
+  await fs.writeFile(path.join(broken, 'ref.md'), 'not: [valid');
+  await fs.mkdir(path.join(paths().refs, '0003-empty'), { recursive: true });
+  expect((await listRefs()).errors).toHaveLength(2);
+
+  await trashRef(2);
+  await trashRef(3);
+
+  expect((await listRefs()).errors).toEqual([]);
+  expect((await fs.stat(path.join(paths().trash, '0002-broken', 'ref.md'))).isFile()).toBe(true);
+  expect((await fs.stat(path.join(paths().trash, '0003-empty'))).isDirectory()).toBe(true);
+  await expect(trashRef(2)).rejects.toBeInstanceOf(RefNotFoundError);
+  expect((await stillpage()).fm.id).toBe(4);
 });
 
 test('editRef with lock records locked_fields once', async () => {

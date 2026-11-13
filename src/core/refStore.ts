@@ -3,7 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { paths } from './config.ts';
 import type { Category } from './categories.ts';
-import type { RefFrontMatter, Source } from './schema.ts';
+import { RefFrontMatter } from './schema.ts';
+import type { Source } from './schema.ts';
 import { describeError, parseRefFile, stringifyRefFile } from './frontmatter.ts';
 import { renderBody } from './body.ts';
 
@@ -106,14 +107,15 @@ async function createRefNow(input: {
     previous: [],
   };
   if (input.user_notes) fm.user_notes = input.user_notes;
-  const ref: Ref = { fm, dir: path.join(p.refs, refDirName(id, slug)) };
+  const ref: Ref = { fm: RefFrontMatter.parse(fm), dir: path.join(p.refs, refDirName(id, slug)) };
   const files = refFiles(ref);
   await Promise.all([files.source, files.capture, files.frames].map(d => fs.mkdir(d, { recursive: true })));
   await writeRef(ref);
   return ref;
 }
 
-export async function readRef(idOrSlug: number | string): Promise<Ref> {
+/** Locate a ref folder by id or slug without opening ref.md, so broken refs can still be found. */
+async function findRefDir(idOrSlug: number | string): Promise<string> {
   const { refs } = paths();
   const names = await dirNames(refs);
   const id = typeof idOrSlug === 'number' ? idOrSlug : /^\d+$/.test(idOrSlug) ? Number(idOrSlug) : null;
@@ -123,12 +125,17 @@ export async function readRef(idOrSlug: number | string): Promise<Ref> {
     return id !== null ? Number(m[1]) === id : m[2] === idOrSlug || name === idOrSlug;
   });
   if (!match) throw new RefNotFoundError(idOrSlug);
-  return readRefDir(path.join(refs, match));
+  return path.join(refs, match);
+}
+
+export async function readRef(idOrSlug: number | string): Promise<Ref> {
+  return readRefDir(await findRefDir(idOrSlug));
 }
 
 /** Validate, regenerate the body from the front matter, then write atomically. */
 export async function writeRef(ref: Ref): Promise<void> {
-  const text = stringifyRefFile(ref.fm, renderBody(ref.fm));
+  const fm = RefFrontMatter.parse(ref.fm);
+  const text = stringifyRefFile(fm, renderBody(fm));
   await fs.mkdir(ref.dir, { recursive: true });
   const file = path.join(ref.dir, REF_FILE);
   const tmp = path.join(ref.dir, `.${REF_FILE}.${randomUUID()}.tmp`);
@@ -170,10 +177,10 @@ export async function editRef(id: number, patch: EditablePatch, opts: { lock: bo
 }
 
 export async function trashRef(id: number): Promise<void> {
-  const ref = await readRef(id);
+  const dir = await findRefDir(id);
   const { trash } = paths();
   await fs.mkdir(trash, { recursive: true });
-  await fs.rename(ref.dir, path.join(trash, path.basename(ref.dir)));
+  await fs.rename(dir, path.join(trash, path.basename(dir)));
 }
 
 const TRACKING_PARAMS = new Set(['fbclid', 'igsh', 'si', 'ref']);
