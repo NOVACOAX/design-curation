@@ -4,3 +4,4 @@ browser-profile/
 web/dist/
 .superpowers/
 .DS_Store
+.impeccable/hook.cache.json
