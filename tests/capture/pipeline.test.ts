@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -206,17 +207,19 @@ describe('link strategies (mocked)', () => {
     });
     const ref = await createRef({
       category: 'videography',
-      source: { kind: 'link', platform: 'youtube', url: 'https://youtu.be/abc', range: { start: 0, end: 2 } },
+      source: { kind: 'link', platform: 'youtube', url: 'https://youtu.be/abc', range: { start: 1, end: 2 } },
     });
     await runCapture(ref.fm.id);
 
-    expect(mock.downloadVideo).toHaveBeenCalledWith('https://youtu.be/abc', ref.dir, { range: { start: 0, end: 2 } });
+    // The whole video is downloaded; only extractFrames applies the range.
+    expect(mock.downloadVideo.mock.calls[0]).toEqual(['https://youtu.be/abc', ref.dir]);
     const saved = await readRef(ref.fm.id);
     expect(saved.fm.title).toBe('A launch film');
     expect(saved.fm.source.author).toBe('Studio Q');
     expect(saved.fm.capture.state).toBe('done');
     const manifest = JSON.parse(await fs.readFile(path.join(ref.dir, 'frames', 'frames.json'), 'utf8'));
-    expect(manifest.dense_range).toEqual({ start: 0, end: 2 });
+    expect(manifest.dense_range).toEqual({ start: 1, end: 2 });
+    expect(manifest.duration).toBeGreaterThan(2.5); // sparse frames still cover the whole 3 s video
     expect(await exists(path.join(ref.dir, 'thumb.webp'))).toBe(true);
   }, 30_000);
 
@@ -237,6 +240,61 @@ describe('link strategies (mocked)', () => {
     const manifest = JSON.parse(await fs.readFile(path.join(ref.dir, 'frames', 'frames.json'), 'utf8'));
     expect(manifest.dense.length).toBeGreaterThan(0);
   }, 30_000);
+
+  test('social video: the yt-dlp title and uploader fill Untitled and the author, unless locked', async () => {
+    mock.captureSocial.mockImplementation(async (ref: Ref) => {
+      const file = path.join(ref.dir, 'source', 'video.mp4');
+      await fs.copyFile(clip, file);
+      return { signinNeeded: false, videoFile: file, imageFiles: [], title: 'A reel about type', uploader: '@studio' };
+    });
+    const source = { kind: 'link', platform: 'instagram', url: 'https://www.instagram.com/reel/abc/' } as const;
+    const ref = await createRef({ category: 'videography', source });
+    await runCapture(ref.fm.id);
+    const saved = await readRef(ref.fm.id);
+    expect(saved.fm.title).toBe('A reel about type');
+    expect(saved.fm.source.author).toBe('@studio');
+    expect(saved.fm.capture.state).toBe('done');
+
+    const locked = await createRef({ category: 'videography', source: { ...source, author: '@kept' } });
+    const lockedRef = await readRef(locked.fm.id);
+    lockedRef.fm.locked_fields = ['title'];
+    await writeRef(lockedRef);
+    await runCapture(locked.fm.id);
+    const after = await readRef(locked.fm.id);
+    expect(after.fm.title).toBe('Untitled');
+    expect(after.fm.source.author).toBe('@kept');
+  }, 30_000);
+
+  test('the ref handed to whatships and social is read fresh, after the capturing write', async () => {
+    const seen: string[][] = [];
+    const strategy = async (ref: Ref) => {
+      seen.push(ref.fm.tags);
+      return { signinNeeded: true, imageFiles: [] };
+    };
+    mock.captureSocial.mockImplementation(strategy);
+    mock.captureWhatships.mockImplementation(async (ref: Ref) => {
+      seen.push(ref.fm.tags);
+      throw new Error('stop here');
+    });
+    // The user edits ref.md on disk the moment the "capturing" write lands, before the strategy is called.
+    const editOnDisk = (ref: Ref) => {
+      let edited = false;
+      return () => {
+        if (edited) return;
+        edited = true;
+        const file = path.join(ref.dir, 'ref.md');
+        const text = readFileSync(file, 'utf8');
+        const changed = text.replace(/^tags: \[\]$/m, 'tags:\n  - edited-by-user');
+        expect(changed).not.toBe(text);
+        writeFileSync(file, changed);
+      };
+    };
+    const social = await createRef({ category: 'graphic', source: { kind: 'link', platform: 'pinterest', url: 'https://www.pinterest.com/pin/9/' } });
+    await runCapture(social.fm.id, { onChange: editOnDisk(social) });
+    const ships = await createRef({ category: 'motion', source: { kind: 'link', platform: 'whatships', url: 'https://whatships.com/videos/x/' } });
+    await runCapture(ships.fm.id, { onChange: editOnDisk(ships) });
+    expect(seen).toEqual([['edited-by-user'], ['edited-by-user']]);
+  });
 
   test('social with images only: the first saved image becomes the thumb', async () => {
     mock.captureSocial.mockImplementation(async (ref: Ref) => {
@@ -446,6 +504,40 @@ describe('CaptureQueue', () => {
     expect(saved.fm.capture.state).toBe('done');
     expect(saved.fm.status).toBe('pending');
     expect(saved.fm.capture.error).toBeUndefined();
+  });
+
+  test('retry and enqueue leave a running or waiting ref alone', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    mock.captureWebsite.mockImplementation(async () => {
+      await gate;
+      return { signinNeeded: true };
+    });
+    const a = await linkRef('https://run.test/');
+    const b = await linkRef('https://wait.test/');
+    const queue = new CaptureQueue();
+    const states: Record<number, string[]> = { [a.fm.id]: [], [b.fm.id]: [] };
+    const writes: Promise<void>[] = [];
+    queue.on('changed', (id: number) => {
+      writes.push(readRef(id).then(r => { states[id]!.push(r.fm.capture.state); }));
+    });
+    queue.enqueue(a.fm.id);
+    queue.enqueue(b.fm.id);
+    await vi.waitFor(() => expect(queue.running).toBe(a.fm.id));
+
+    queue.retry(a.fm.id); // running: must not be put back to queued
+    queue.enqueue(a.fm.id);
+    queue.retry(b.fm.id); // waiting: no extra write, no second run
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect((await readRef(a.fm.id)).fm.capture.state).toBe('capturing');
+    expect(queue.waiting).toEqual([b.fm.id]);
+
+    release();
+    await queue.whenIdle();
+    await Promise.all(writes);
+    expect(mock.captureWebsite).toHaveBeenCalledTimes(2);
+    expect(states[a.fm.id]).toEqual(['capturing', 'signin_needed']);
+    expect(states[b.fm.id]).toEqual(['capturing', 'signin_needed']);
   });
 
   test('a ref that cannot be read does not stop the queue', async () => {

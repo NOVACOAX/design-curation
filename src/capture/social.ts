@@ -7,7 +7,14 @@ import type { Ref } from '../core/refStore.ts';
 import { exportCookies, gotoSettled, isLoginWall, scrollThrough, withContext } from './browser.ts';
 import { CaptureError, downloadVideo } from './video.ts';
 
-export type SocialCapture = { signinNeeded: boolean; videoFile?: string; imageFiles: string[] };
+export type SocialCapture = {
+  signinNeeded: boolean;
+  videoFile?: string;
+  imageFiles: string[];
+  /** From yt-dlp's info, when a video was downloaded. */
+  title?: string;
+  uploader?: string;
+};
 
 const MAX_IMAGES = 10;
 const MIN_IMAGE_WIDTH = 600;
@@ -125,8 +132,14 @@ export async function captureSocial(ref: Ref): Promise<SocialCapture> {
   const cookieDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-cookies-'));
   try {
     const cookiesFile = await exportCookies(url, path.join(cookieDir, 'cookies.txt'));
-    const { file } = await downloadVideo(url, ref.dir, { cookiesFile });
-    return { signinNeeded: false, videoFile: file, imageFiles: [] };
+    const { file, info } = await downloadVideo(url, ref.dir, { cookiesFile });
+    return {
+      signinNeeded: false,
+      videoFile: file,
+      imageFiles: [],
+      ...(info.title ? { title: info.title } : {}),
+      ...(info.uploader ? { uploader: info.uploader } : {}),
+    };
   } catch (error) {
     if (!(error instanceof CaptureError)) throw error;
     if (error.kind === 'signin') return { signinNeeded: true, imageFiles: [] };

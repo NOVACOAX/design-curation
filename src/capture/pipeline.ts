@@ -129,7 +129,8 @@ async function captureLink(ref: Ref, url: string, guard: Guard): Promise<Outcome
 
   if (strategy === 'video') {
     try {
-      const downloaded = await downloadVideo(url, ref.dir, { range: ref.fm.source.range });
+      // The whole video is downloaded: sparse frames cover all of it, and `extractFrames` applies the range for dense ones.
+      const downloaded = await downloadVideo(url, ref.dir);
       video = downloaded.file;
       title = downloaded.info.title;
       author = downloaded.info.uploader;
@@ -138,16 +139,19 @@ async function captureLink(ref: Ref, url: string, guard: Guard): Promise<Outcome
       throw error;
     }
   } else if (strategy === 'whatships') {
-    const captured = await captureWhatships(ref);
+    // Re-read so edits made while this ref waited in the queue are not overwritten by the strategy's own write.
+    const captured = await captureWhatships(await readRef(ref.fm.id));
     video = captured.videoFile;
     title = captured.meta.title;
   } else {
-    const captured = await captureSocial(ref);
+    const captured = await captureSocial(await readRef(ref.fm.id));
     if (captured.signinNeeded) return { signinNeeded: true };
     if (!captured.videoFile && captured.imageFiles.length === 0) {
       throw new CaptureError('no_video', 'The post had no video or images to capture');
     }
     video = captured.videoFile;
+    title = captured.title;
+    author = captured.uploader;
   }
   check(guard);
 
@@ -248,16 +252,22 @@ export class CaptureQueue extends EventEmitter {
   running: number | null = null;
   private pump: Promise<void> | null = null;
 
-  /** Adds a ref to the line. A ref that is already waiting is not added twice. */
+  /** Adds a ref to the line. A ref that is already waiting or running is left alone. */
   enqueue(id: number): void {
+    if (id === this.running || this.waiting.includes(id)) return;
+    this.push(id);
+  }
+
+  private push(id: number): void {
     if (!this.waiting.includes(id)) this.waiting.push(id);
     this.pump ??= this.drain().finally(() => {
       this.pump = null;
     });
   }
 
-  /** Puts a failed (or stuck) ref back in the line. */
+  /** Puts a failed (or stuck) ref back in the line. A ref that is already waiting or running is left alone. */
   retry(id: number): void {
+    if (id === this.running || this.waiting.includes(id)) return;
     void this.requeue(id);
   }
 
@@ -275,7 +285,7 @@ export class CaptureQueue extends EventEmitter {
       console.error(`Could not requeue ref ${id}: ${errorMessage(error)}`);
       return;
     }
-    this.enqueue(id);
+    this.push(id);
   }
 
   private async drain(): Promise<void> {
@@ -286,7 +296,8 @@ export class CaptureQueue extends EventEmitter {
           onChange: changed => this.emit('changed', changed),
           // Come back when the sign-in window has closed and the profile is free.
           onBusy: busy => {
-            signInEvents.once('closed', () => this.enqueue(busy));
+            // The capture that was turned away may still be winding down, so this bypasses the "running" check.
+            signInEvents.once('closed', () => this.push(busy));
           },
         });
       } catch (error) {

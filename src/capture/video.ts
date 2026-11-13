@@ -50,7 +50,9 @@ function runYtDlp(args: string[], timeout: number): Promise<void> {
         return;
       }
       const text = String(stderr || '');
-      if ((err as { killed?: boolean }).killed) {
+      // execFile kills the child with SIGTERM when `timeout` passes; a maxBuffer overflow also kills it, but is not a timeout.
+      const { killed, signal, code } = err as { killed?: boolean; signal?: string | null; code?: unknown };
+      if (killed && signal === 'SIGTERM' && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
         reject(new CaptureError('other', 'yt-dlp timed out'));
         return;
       }

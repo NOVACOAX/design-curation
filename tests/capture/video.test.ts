@@ -130,4 +130,21 @@ describe('downloadVideo', () => {
     expect(error.kind).toBe('other');
     expect(error.message).toBe('yt-dlp timed out');
   });
+
+  test('a kill that was not the timeout is not reported as one', async () => {
+    // maxBuffer overflow: execFile kills the child with SIGTERM too, but the error code says why.
+    mock.impl = ((_cmd, _args, cb) =>
+      cb(Object.assign(new Error('stdout maxBuffer length exceeded'), {
+        killed: true, signal: 'SIGTERM', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      }), '', 'lots of output')) satisfies ExecImpl;
+    const overflow = await downloadVideo('https://youtu.be/abc', refDir, {}).catch(e => e);
+    expect(overflow.message).not.toMatch(/timed out/);
+
+    // Killed by some other signal, or not killed at all.
+    mock.impl = ((_cmd, _args, cb) =>
+      cb(Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGKILL' }), '', 'ERROR: boom')) satisfies ExecImpl;
+    const other = await downloadVideo('https://youtu.be/abc', refDir, {}).catch(e => e);
+    expect(other.message).not.toMatch(/timed out/);
+    expect(other.message).toMatch(/boom/);
+  });
 });

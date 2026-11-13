@@ -63,6 +63,22 @@ describe('captureSocial', () => {
     expect(mock.cookiesSeen).toMatch(/^# Netscape HTTP Cookie File/);
   }, 30_000);
 
+  test('a downloaded video returns the yt-dlp title and uploader', async () => {
+    mock.download = async (_url, dir) => ({
+      file: path.join(dir, 'source', 'video.mp4'),
+      info: { title: 'A post about type', uploader: '@studio' },
+    });
+    const ref = await newRef('post.html');
+    const r = await captureSocial(ref);
+    expect(r).toEqual({
+      signinNeeded: false,
+      videoFile: path.join(ref.dir, 'source', 'video.mp4'),
+      imageFiles: [],
+      title: 'A post about type',
+      uploader: '@studio',
+    });
+  }, 30_000);
+
   test('yt-dlp asking for a login → signinNeeded', async () => {
     mock.download = async () => { throw new CaptureError('signin', 'login required'); };
     expect(await captureSocial(await newRef('post.html'))).toEqual({ signinNeeded: true, imageFiles: [] });
