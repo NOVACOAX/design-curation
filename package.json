@@ -8,8 +8,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "vitest run",
-    "test:smoke": "vitest run tests/smoke",
+    "test": "vitest run --project node --project web",
+    "test:smoke": "vitest run --project smoke",
     "server": "vite build web --logLevel warn && node --disable-warning=ExperimentalWarning src/server/main.ts",
     "dev:web": "vite web",
     "mcp": "node --disable-warning=ExperimentalWarning src/mcp/main.ts",

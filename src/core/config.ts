@@ -18,8 +18,8 @@ export interface LibraryPaths {
 
 /** Resolved at call time so tests can point DC_LIBRARY_DIR / DC_PROFILE_DIR at a temp dir. */
 export function paths(): LibraryPaths {
-  const library = process.env.DC_LIBRARY_DIR ?? join(REPO_ROOT, 'library');
-  const profile = process.env.DC_PROFILE_DIR ?? join(REPO_ROOT, 'browser-profile');
+  const library = process.env.DC_LIBRARY_DIR || join(REPO_ROOT, 'library');
+  const profile = process.env.DC_PROFILE_DIR || join(REPO_ROOT, 'browser-profile');
   return {
     library,
     refs: join(library, 'refs'),

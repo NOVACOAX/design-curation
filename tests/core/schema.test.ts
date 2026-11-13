@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest';
 import { PaletteEntry, RefFrontMatter } from '../../src/core/schema.ts';
-import { CATEGORIES, SECTION_SPECS } from '../../src/core/categories.ts';
+import { CATEGORIES, SECTION_SPECS, TOOL_SETTINGS_FOR } from '../../src/core/categories.ts';
 import { paths } from '../../src/core/config.ts';
 import { minimalRef } from '../helpers.ts';
 
@@ -24,4 +24,11 @@ test('every category has section specs and motion follows the style-guide outlin
 test('paths() follows DC_LIBRARY_DIR at call time', () => {
   process.env.DC_LIBRARY_DIR = '/tmp/x-lib';
   expect(paths().refs).toBe('/tmp/x-lib/refs');
+});
+test('only states, texture and sound sections are optional', () => {
+  const optional = new Set(CATEGORIES.flatMap(c => SECTION_SPECS[c].filter(s => !s.required).map(s => s.key)));
+  expect([...optional].sort()).toEqual(['sound', 'states', 'texture']);
+});
+test('tool settings per category', () => {
+  expect(TOOL_SETTINGS_FOR.photography).toEqual(['lightroom', 'photoshop']);
 });

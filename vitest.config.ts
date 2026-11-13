@@ -13,6 +13,13 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'smoke',
+          environment: 'node',
+          include: ['tests/smoke/**/*.test.ts'],
+        },
+      },
+      {
+        test: {
           name: 'web',
           environment: 'jsdom',
           include: ['tests/web/**/*.test.{ts,tsx}'],
