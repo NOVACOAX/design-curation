@@ -113,7 +113,7 @@ test('applyAnalysis is pure', () => {
   expect(a.sections.layout).toHaveLength(1);
 });
 
-test('applyAnalysis only snapshots a ref that was already analysed', () => {
+test('applyAnalysis only snapshots a ref that already has an analysis', () => {
   const pending = applyAnalysis(minimalRef({ category: 'web' }), webAnalysis(), 'f');
   expect(pending.previous).toEqual([]);
   const again = applyAnalysis(pending, webAnalysis({ idea: 'second' }), 'f');
@@ -186,6 +186,16 @@ test('saveAnalysis keeps the user edits made after a first analysis and stores t
   if (!r.ok) throw new Error(r.errors.join('; '));
   expect(r.ref.fm.tags).toEqual(['mine']);
   expect(r.ref.fm.idea).toBe('new idea');
+  expect(r.ref.fm.previous).toHaveLength(1);
+  expect(r.ref.fm.previous[0]?.idea).toBe(webAnalysis().idea);
+});
+
+test('a first-ever analysis creates no snapshot', async () => {
+  const fam = await proposeFamily({ name: 'Dither Mono', idea: 'i', traits: ['t'], how_to_apply: ['h'] });
+  const ref = await createRef({ category: 'web', title: 'Stillpage', source: { kind: 'link', platform: 'website', url: 'https://x.test/' } });
+  const r = await saveAnalysis(ref.fm.id, webAnalysis({ family: { slug: fam.slug } }));
+  if (!r.ok) throw new Error(r.errors.join('; '));
+  expect(r.ref.fm.previous).toEqual([]);
 });
 
 test('markForReanalysis sets pending and keeps everything else', async () => {
@@ -252,4 +262,18 @@ test('the photography guide lists only real Lightroom key names', async () => {
   const guide = await loadGuide('photography');
   for (const key of LIGHTROOM_KEYS.filter(k => !/^(Hue|Saturation|Luminance)Adjustment/.test(k))) expect(guide).toContain(key);
   expect(guide).toMatch('style.json');
+});
+
+test('applyAnalysis snapshots a ref sent back to pending, because it still has an analysis', () => {
+  const analysed = applyAnalysis(minimalRef({ category: 'web' }), webAnalysis(), 'f');
+  const out = applyAnalysis({ ...analysed, status: 'pending' }, webAnalysis({ idea: 'second' }), 'f');
+  expect(out.previous).toHaveLength(1);
+});
+
+test('updateRefBreakdown reports a null section value as a validation error, not a TypeError', async () => {
+  const ref = await createRef({ category: 'web', title: 'Stillpage', source: { kind: 'link', platform: 'website', url: 'https://x.test/' } });
+  const bad = { sections: { layout: null } } as unknown as Parameters<typeof updateRefBreakdown>[1];
+  await expect(updateRefBreakdown(ref.fm.id, bad)).rejects.toThrow(AnalysisValidationError);
+  const badTools = { tool_settings: null } as unknown as Parameters<typeof updateRefBreakdown>[1];
+  await expect(updateRefBreakdown(ref.fm.id, badTools)).rejects.toThrow(AnalysisValidationError);
 });

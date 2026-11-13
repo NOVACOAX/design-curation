@@ -1,4 +1,7 @@
 import { expect, test } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { renderBrief } from '../../src/core/brief.ts';
 import { applyAnalysis } from '../../src/core/analysis.ts';
 import type { Ref } from '../../src/core/refStore.ts';
@@ -67,4 +70,34 @@ test('style-guide brief uses the Motion Graphics outline', () => {
 
 test('style-guide on a non-motion ref throws', () => {
   expect(() => renderBrief([webRef(1, 'Stillpage')], 'style-guide')).toThrow(/Motion Graphics/);
+});
+
+test('style-guide finds a downloaded source/video.mp4 when file_name is not set', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-brief-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'source'));
+    fs.writeFileSync(path.join(dir, 'source', 'video.mp4'), '');
+    const base = motionRef();
+    const ref = { fm: { ...base.fm, source: { kind: 'link' as const, platform: 'youtube' as const, url: 'https://youtu.be/x' } }, dir };
+    expect(renderBrief([ref], 'style-guide')).toContain(path.join(dir, 'source', 'video.mp4'));
+    const none = { ...ref, dir: path.join(dir, 'missing') };
+    expect(renderBrief([none], 'style-guide')).not.toMatch('Original video');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('style-guide uses the named file_name when it exists, else falls back to video.*', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-brief-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'source'));
+    fs.writeFileSync(path.join(dir, 'source', 'pause.mp4'), '');
+    fs.writeFileSync(path.join(dir, 'source', 'video.mp4'), '');
+    const ref = { ...motionRef(), dir };
+    expect(renderBrief([ref], 'style-guide')).toContain(path.join(dir, 'source', 'pause.mp4'));
+    fs.rmSync(path.join(dir, 'source', 'pause.mp4'));
+    expect(renderBrief([ref], 'style-guide')).toContain(path.join(dir, 'source', 'video.mp4'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

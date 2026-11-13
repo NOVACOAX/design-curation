@@ -109,7 +109,7 @@ export function applyAnalysis(fm: RefFrontMatter, a: Analysis, resolvedFamilySlu
   const next: RefFrontMatter = structuredClone(fm);
   const analysis = structuredClone(a);
 
-  if (fm.status === 'analysed') next.previous = [...fm.previous.map(p => structuredClone(p)), snapshotOf(fm)].slice(-KEEP_PREVIOUS);
+  if (fm.analysed) next.previous = [...fm.previous.map(p => structuredClone(p)), snapshotOf(fm)].slice(-KEEP_PREVIOUS);
 
   if (!locked.has('title') && analysis.title) next.title = analysis.title;
   if (!locked.has('tags')) next.tags = analysis.tags;
@@ -214,17 +214,19 @@ export async function updateRefBreakdown(id: number | string, patch: BreakdownPa
   const category = ref.fm.category;
   const parsed = BreakdownPatch.safeParse(patch);
   const errors = parsed.success ? [] : zodErrors(parsed.error);
-  const required = new Set(SECTION_SPECS[category].filter(spec => spec.required).map(spec => spec.key));
-  for (const [key, items] of Object.entries(patch.sections ?? {})) {
-    if (required.has(key) && items.length === 0) errors.push(`sections.${key}: required for ${category}`);
-  }
-  errors.push(...toolSettingsErrors(category, patch.tool_settings));
-  if (patch.family !== undefined) {
-    try {
-      await readFamily(patch.family);
-    } catch (error) {
-      if (!(error instanceof FamilyNotFoundError)) throw error;
-      errors.push(`family: unknown family "${patch.family}"`);
+  if (parsed.success) {
+    const required = new Set(SECTION_SPECS[category].filter(spec => spec.required).map(spec => spec.key));
+    for (const [key, items] of Object.entries(parsed.data.sections ?? {})) {
+      if (required.has(key) && items.length === 0) errors.push(`sections.${key}: required for ${category}`);
+    }
+    errors.push(...toolSettingsErrors(category, parsed.data.tool_settings));
+    if (parsed.data.family !== undefined) {
+      try {
+        await readFamily(parsed.data.family);
+      } catch (error) {
+        if (!(error instanceof FamilyNotFoundError)) throw error;
+        errors.push(`family: unknown family "${parsed.data.family}"`);
+      }
     }
   }
   if (!parsed.success || errors.length) throw new AnalysisValidationError(errors);

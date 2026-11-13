@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { CATEGORY_LABELS, SECTION_SPECS } from './categories.ts';
 import type { Ref } from './refStore.ts';
@@ -135,6 +136,20 @@ function brief(refs: Ref[]): string {
   return parts.join('\n\n') + '\n';
 }
 
+/** The ref's own named file if present, else the first downloaded `source/video.*` (mp4, mov, webm). */
+function originalVideo(fm: RefFrontMatter, dir: string): string | undefined {
+  const sourceDir = path.join(dir, 'source');
+  if (fm.source.file_name && existsSync(path.join(sourceDir, fm.source.file_name))) {
+    return path.join(sourceDir, fm.source.file_name);
+  }
+  try {
+    const found = readdirSync(sourceDir).sort().find(name => /^video\.(mp4|mov|webm)$/i.test(name));
+    return found ? path.join(sourceDir, found) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Motion Graphics style-guide outline, reference values only; the brand column is left for the project. */
 function styleGuide({ fm, dir }: Ref): string {
   const s = fm.sections;
@@ -148,7 +163,8 @@ function styleGuide({ fm, dir }: Ref): string {
     'Fill in the right-hand column with your own brand, and take how the reference moves, never what it shows.',
     '',
   );
-  if (fm.source.file_name) lines.push(`**Original video:** \`${path.join(dir, 'source', fm.source.file_name)}\``, '');
+  const video = originalVideo(fm, dir);
+  if (video) lines.push(`**Original video:** \`${video}\``, '');
   lines.push('---', '');
   lines.push('## 1. The look in one line', '', ...(fm.idea ? [fm.idea, ''] : []), ...(s.look?.length ? [...bullets(s.look), ''] : []));
   lines.push('## 2. Palette (hex)', '');
