@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+type LaunchOptions = { headless: boolean; viewport: unknown; recordVideo?: unknown };
+
+class FakePage extends EventEmitter {
+  goto = vi.fn(async () => undefined);
+  isClosed = false;
+  close = vi.fn(async () => {
+    this.isClosed = true;
+    this.emit('close');
+  });
+}
+
+class FakeContext extends EventEmitter {
+  pageList: FakePage[] = [];
+  cookieList: Record<string, unknown>[] = [];
+  closed = false;
+  pages = () => this.pageList.filter(p => !p.isClosed);
+  newPage = vi.fn(async () => {
+    const page = new FakePage();
+    this.pageList.push(page);
+    this.emit('page', page);
+    return page;
+  });
+  cookies = vi.fn(async () => this.cookieList);
+  close = vi.fn(async () => {
+    this.closed = true;
+    this.emit('close');
+  });
+}
+
+const mock = vi.hoisted(() => ({
+  launches: [] as { dir: string; opts: unknown }[],
+  contexts: [] as unknown[],
+  cookies: [] as Record<string, unknown>[],
+  launchGate: null as Promise<void> | null,
+}));
+
+vi.mock('playwright', () => ({
+  chromium: {
+    launchPersistentContext: async (dir: string, opts: unknown) => {
+      mock.launches.push({ dir, opts });
+      await mock.launchGate;
+      const ctx = new FakeContext();
+      ctx.cookieList = mock.cookies;
+      mock.contexts.push(ctx);
+      return ctx;
+    },
+  },
+}));
+
+const { withContext, openSignIn, exportCookies } = await import('../../src/capture/browser.ts');
+
+let tmp: string;
+const savedProfile = process.env.DC_PROFILE_DIR;
+
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-browser-'));
+  process.env.DC_PROFILE_DIR = path.join(tmp, 'profile');
+  mock.launches.length = 0;
+  mock.contexts.length = 0;
+  mock.cookies = [];
+  mock.launchGate = null;
+});
+
+afterEach(async () => {
+  if (savedProfile === undefined) delete process.env.DC_PROFILE_DIR;
+  else process.env.DC_PROFILE_DIR = savedProfile;
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+const launchOpts = (i: number) => mock.launches[i]!.opts as LaunchOptions;
+
+describe('withContext', () => {
+  test('opens the profile from paths().profile, headless by default, and closes afterwards', async () => {
+    const result = await withContext(async ctx => {
+      expect((ctx as unknown as FakeContext).closed).toBe(false);
+      return 42;
+    });
+    expect(result).toBe(42);
+    expect(mock.launches[0]!.dir).toBe(path.join(tmp, 'profile'));
+    expect(launchOpts(0).headless).toBe(true);
+    expect((mock.contexts[0] as FakeContext).closed).toBe(true);
+  });
+
+  test('passes the video directory through as a recording', async () => {
+    await withContext(async () => undefined, { recordVideoDir: '/somewhere' });
+    expect(launchOpts(0).recordVideo).toMatchObject({ dir: '/somewhere' });
+  });
+
+  test('closes the context and releases the profile when the callback throws', async () => {
+    await expect(withContext(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect((mock.contexts[0] as FakeContext).closed).toBe(true);
+    await expect(withContext(async () => 'next')).resolves.toBe('next');
+  });
+
+  test('a second caller waits for the first to finish instead of opening the profile twice', async () => {
+    const order: string[] = [];
+    let finishFirst!: () => void;
+    const first = withContext(async () => {
+      order.push('first start');
+      await new Promise<void>(resolve => { finishFirst = resolve; });
+      order.push('first end');
+    });
+    const second = withContext(async () => { order.push('second start'); });
+    await vi.waitFor(() => expect(order).toContain('first start'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(order).toEqual(['first start']);
+    expect(mock.launches).toHaveLength(1);
+    finishFirst();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first start', 'first end', 'second start']);
+  });
+
+  test('rejects clearly when the other kind of window is requested while one is in use', async () => {
+    let finish!: () => void;
+    const headless = withContext(() => new Promise<void>(resolve => { finish = resolve; }));
+    await vi.waitFor(() => expect(mock.launches).toHaveLength(1));
+    await expect(withContext(async () => undefined, { headed: true })).rejects.toThrow(/profile is busy/);
+    finish();
+    await headless;
+
+    let finishHeaded!: () => void;
+    const headed = withContext(() => new Promise<void>(resolve => { finishHeaded = resolve; }), { headed: true });
+    await vi.waitFor(() => expect(mock.launches).toHaveLength(2));
+    await expect(withContext(async () => undefined)).rejects.toThrow(/profile is busy/);
+    finishHeaded();
+    await headed;
+    // A rejected request leaves nothing locked.
+    await expect(withContext(async () => 'ok')).resolves.toBe('ok');
+  });
+});
+
+describe('openSignIn', () => {
+  test('opens a headed window at the url and resolves when the window closes', async () => {
+    const done = vi.fn();
+    const promise = openSignIn('https://example.com/login').then(done);
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    expect(launchOpts(0).headless).toBe(false);
+    expect(launchOpts(0).viewport).toBeNull();
+    expect(ctx.pageList[0]!.goto).toHaveBeenCalledWith('https://example.com/login');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(done).not.toHaveBeenCalled();
+
+    await ctx.pageList[0]!.close(); // the user closes the last tab
+    await promise;
+    expect(done).toHaveBeenCalled();
+  });
+});
+
+describe('exportCookies', () => {
+  test('writes only that site\'s cookies in Netscape format', async () => {
+    mock.cookies = [
+      { name: 'sessionid', value: 'abc', domain: '.instagram.com', path: '/', expires: 1900000000.5, httpOnly: true, secure: true },
+      { name: 'csrftoken', value: 'xyz', domain: 'www.instagram.com', path: '/', expires: -1, httpOnly: false, secure: false },
+      { name: 'other', value: 'nope', domain: '.example.com', path: '/', expires: -1, httpOnly: false, secure: false },
+      { name: 'lookalike', value: 'nope', domain: '.notinstagram.com', path: '/', expires: -1, httpOnly: false, secure: false },
+    ];
+    const out = path.join(tmp, 'cookies.txt');
+    expect(await exportCookies('https://www.instagram.com/p/abc/', out)).toBe(out);
+    const lines = (await fs.readFile(out, 'utf8')).trim().split('\n');
+    expect(lines[0]).toBe('# Netscape HTTP Cookie File');
+    expect(lines.slice(2)).toEqual([
+      '#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1900000000\tsessionid\tabc',
+      'www.instagram.com\tFALSE\t/\tFALSE\t0\tcsrftoken\txyz',
+    ]);
+    expect((await fs.stat(out)).mode & 0o777).toBe(0o600);
+  });
+});

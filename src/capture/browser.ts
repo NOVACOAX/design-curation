@@ -1,0 +1,278 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import type { BrowserContext, Cookie, Page } from 'playwright';
+import { paths } from '../core/config.ts';
+
+export const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
+const RECORDING_SIZE = { width: 1280, height: 800 };
+
+export type ContextOptions = { headed?: boolean; recordVideoDir?: string };
+
+// ---------------------------------------------------------------------------
+// Persistent profile, one context at a time
+// ---------------------------------------------------------------------------
+
+/** Callers queue here: Chromium cannot open one profile directory twice. */
+let queueTail: Promise<void> = Promise.resolve();
+/** Callers that are running or waiting, and the mode they asked for. */
+let inUse = 0;
+let inUseHeaded = false;
+
+/**
+ * Runs `fn` with the shared Playwright profile (`paths().profile`), keeping the user's sign-ins between runs.
+ * Callers of the same kind wait their turn. A headed window and a headless run can't share the profile,
+ * so asking for the other kind while one is in use is rejected instead of left to hang.
+ */
+export async function withContext<T>(
+  fn: (ctx: BrowserContext) => Promise<T>,
+  opts: ContextOptions = {},
+): Promise<T> {
+  const headed = Boolean(opts.headed);
+  if (inUse > 0 && inUseHeaded !== headed) {
+    throw new Error(
+      `The browser profile is busy with a ${inUseHeaded ? 'sign-in window' : 'background capture'}; ` +
+        `try the ${headed ? 'sign-in window' : 'capture'} again once it has finished.`,
+    );
+  }
+  inUse++;
+  inUseHeaded = headed;
+
+  const previous = queueTail;
+  let release!: () => void;
+  queueTail = new Promise<void>(resolve => {
+    release = resolve;
+  });
+
+  try {
+    await previous;
+    const ctx = await chromium.launchPersistentContext(paths().profile, {
+      headless: !headed,
+      // A headed window keeps its own size so the user can resize it.
+      viewport: headed ? null : DESKTOP_VIEWPORT,
+      ...(opts.recordVideoDir
+        ? { recordVideo: { dir: opts.recordVideoDir, size: RECORDING_SIZE } }
+        : {}),
+    });
+    try {
+      return await fn(ctx);
+    } finally {
+      await ctx.close().catch(() => undefined);
+    }
+  } finally {
+    inUse--;
+    release();
+  }
+}
+
+/** Opens `url` in a visible window on the shared profile; resolves when the user closes the window. */
+export async function openSignIn(url: string): Promise<void> {
+  await withContext(
+    async ctx => {
+      const closed = new Promise<void>(resolve => {
+        ctx.on('close', () => resolve());
+        // Closing the last tab ends the session on some platforms, so treat that as "done" too.
+        const checkEmpty = () => {
+          if (ctx.pages().length === 0) resolve();
+        };
+        ctx.on('page', page => page.on('close', checkEmpty));
+        for (const page of ctx.pages()) page.on('close', checkEmpty);
+      });
+      const page = ctx.pages()[0] ?? (await ctx.newPage());
+      // A failed navigation still leaves the window open so the user can type the address themselves.
+      await page.goto(url).catch(() => undefined);
+      await closed;
+    },
+    { headed: true },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Cookies for yt-dlp
+// ---------------------------------------------------------------------------
+
+function cookieMatchesHost(cookie: Cookie, host: string): boolean {
+  const domain = cookie.domain.replace(/^\./, '').toLowerCase();
+  const bare = host.replace(/^www\./, '');
+  return host === domain || host.endsWith(`.${domain}`) || domain.endsWith(`.${bare}`);
+}
+
+function netscapeLine(cookie: Cookie): string {
+  const subdomains = cookie.domain.startsWith('.');
+  const expires = cookie.expires > 0 ? Math.floor(cookie.expires) : 0;
+  return [
+    `${cookie.httpOnly ? '#HttpOnly_' : ''}${cookie.domain}`,
+    subdomains ? 'TRUE' : 'FALSE',
+    cookie.path || '/',
+    cookie.secure ? 'TRUE' : 'FALSE',
+    String(expires),
+    cookie.name,
+    cookie.value,
+  ].join('\t');
+}
+
+/** Writes the profile's cookies for `url`'s site as a Netscape cookies.txt that yt-dlp reads. */
+export async function exportCookies(url: string, outFile: string): Promise<string> {
+  const host = new URL(url).hostname.toLowerCase();
+  const cookies = await withContext(ctx => ctx.cookies());
+  const lines = [
+    '# Netscape HTTP Cookie File',
+    '# Written by design-curation for yt-dlp. Delete after use.',
+    ...cookies.filter(c => cookieMatchesHost(c, host)).map(netscapeLine),
+  ];
+  await fs.mkdir(path.dirname(outFile), { recursive: true });
+  await fs.writeFile(outFile, `${lines.join('\n')}\n`, { mode: 0o600 });
+  return outFile;
+}
+
+// ---------------------------------------------------------------------------
+// Page helpers
+// ---------------------------------------------------------------------------
+
+const GOTO_TIMEOUT_MS = 30_000;
+const IDLE_WAIT_MS = 5_000;
+
+/** Navigates and waits for load, then (best effort) for the network to settle and web fonts to be ready. */
+export async function gotoSettled(page: Page, url: string): Promise<void> {
+  await page.goto(url, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });
+  await page.waitForLoadState('networkidle', { timeout: IDLE_WAIT_MS }).catch(() => undefined);
+  await page.evaluate(() => document.fonts.ready).catch(() => undefined);
+}
+
+/** Scrolls to the bottom in steps (so lazy content and scroll reveals fire), then back to the top. */
+export async function scrollThrough(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const step = Math.max(200, Math.floor(window.innerHeight * 0.8));
+    const limit = 60;
+    for (let i = 0; i < limit; i++) {
+      window.scrollBy({ top: step, behavior: 'instant' });
+      await wait(120);
+      if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2) break;
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    await wait(300);
+  });
+}
+
+/** A login page, judged by its address, or by a password field on a page with almost nothing else. */
+export async function isLoginWall(page: Page): Promise<boolean> {
+  const pathname = new URL(page.url()).pathname;
+  if (/(login|signin|accounts\/login)/i.test(pathname)) return true;
+  return page.evaluate(() => {
+    const hasPassword = document.querySelector('input[type=password]') !== null;
+    const textLength = (document.body?.innerText ?? '').trim().length;
+    return hasPassword && textLength < 400;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Computed styles
+// ---------------------------------------------------------------------------
+
+export type StyleRole = 'h1' | 'h2' | 'h3' | 'body' | 'button' | 'nav' | 'label';
+
+export type StylesJson = {
+  fonts: { family: string; weight: string; size: string; role: StyleRole }[];
+  loaded_faces: string[];
+  colours: { hex: string; role: 'text' | 'background' | 'border'; weight: number }[];
+};
+
+/** Reads the real fonts, loaded font faces and area-weighted colours from the live page. */
+export async function extractStyles(page: Page): Promise<StylesJson> {
+  await page.evaluate(() => document.fonts.ready).catch(() => undefined);
+  return page.evaluate((): StylesJson => {
+    type Role = 'h1' | 'h2' | 'h3' | 'body' | 'button' | 'nav' | 'label';
+    const isRendered = (el: Element): boolean => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return false;
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden';
+    };
+
+    // --- fonts: the first rendered element of each kind
+    const selectors: [Role, string][] = [
+      ['h1', 'h1'], ['h2', 'h2'], ['h3', 'h3'], ['body', 'p'],
+      ['button', 'button'], ['nav', 'nav a'], ['label', 'label'],
+    ];
+    const fonts: StylesJson['fonts'] = [];
+    for (const [role, selector] of selectors) {
+      const el = Array.from(document.querySelectorAll(selector)).find(isRendered);
+      if (!el) continue;
+      const style = getComputedStyle(el);
+      fonts.push({ family: style.fontFamily, weight: style.fontWeight, size: style.fontSize, role });
+    }
+
+    // --- fonts the browser actually downloaded and decoded
+    const loaded_faces: string[] = [];
+    document.fonts.forEach(face => {
+      if (face.status !== 'loaded') return;
+      const family = face.family.replace(/^["']|["']$/g, '');
+      const italic = face.style !== 'normal' ? ` ${face.style}` : '';
+      loaded_faces.push(`${family} ${face.weight}${italic}`);
+    });
+
+    // --- colours: any CSS colour syntax to #RRGGBB, via a canvas pixel
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const g = canvas.getContext('2d', { willReadFrequently: true })!;
+    const cache = new Map<string, string | null>();
+    const toHex = (css: string): string | null => {
+      if (cache.has(css)) return cache.get(css)!;
+      g.clearRect(0, 0, 1, 1);
+      g.fillStyle = '#000000';
+      g.fillStyle = css;
+      g.fillRect(0, 0, 1, 1);
+      const [r, gr, b, a] = g.getImageData(0, 0, 1, 1).data as unknown as number[];
+      const hex = a === 0
+        ? null
+        : `#${[r, gr, b].map(v => v!.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+      cache.set(css, hex);
+      return hex;
+    };
+
+    const totals = {
+      text: new Map<string, number>(),
+      background: new Map<string, number>(),
+      border: new Map<string, number>(),
+    };
+    const add = (role: keyof typeof totals, css: string, weight: number): void => {
+      const hex = toHex(css);
+      if (hex) totals[role].set(hex, (totals[role].get(hex) ?? 0) + weight);
+    };
+
+    const elements = [document.documentElement, document.body, ...Array.from(document.body.querySelectorAll('*'))]
+      .slice(0, 5000);
+    for (const el of elements) {
+      if (!isRendered(el)) continue;
+      const rect = el.getBoundingClientRect();
+      const area = rect.width * rect.height;
+      const style = getComputedStyle(el);
+      add('background', style.backgroundColor, area);
+      const hasOwnText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent!.trim() !== '');
+      if (hasOwnText) add('text', style.color, area);
+      if (parseFloat(style.borderTopWidth) > 0 && style.borderTopStyle !== 'none') {
+        add('border', style.borderTopColor, area);
+      }
+    }
+    // A page with no background of its own paints on the browser's white canvas.
+    const root = getComputedStyle(document.documentElement).backgroundColor;
+    const body = getComputedStyle(document.body).backgroundColor;
+    if (toHex(root) === null && toHex(body) === null) {
+      add('background', '#ffffff', window.innerWidth * window.innerHeight);
+    }
+
+    const colours: StylesJson['colours'] = [];
+    for (const role of ['text', 'background', 'border'] as const) {
+      const sum = Array.from(totals[role].values()).reduce((a, b) => a + b, 0);
+      Array.from(totals[role].entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .forEach(([hex, weight]) => {
+          colours.push({ hex, role, weight: Math.round((weight / sum) * 10000) / 10000 });
+        });
+    }
+    return { fonts, loaded_faces, colours };
+  });
+}

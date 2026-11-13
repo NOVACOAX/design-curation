@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture Studio</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* The face is served by the test server from @fontsource/instrument-serif (SIL OFL 1.1). */
+  @font-face {
+    font-family: "Fixture Serif";
+    src: url("/fixture-serif.woff2") format("woff2");
+    font-weight: 400;
+    font-display: block;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #F3EEE6; color: #1B1712; font: 16px/1.5 Helvetica, Arial, sans-serif; }
+  nav { display: flex; gap: 24px; padding: 24px 48px; border-bottom: 1px solid #cfc6b8; }
+  nav a { color: #1B1712; text-decoration: none; }
+  section { min-height: 700px; padding: 96px 48px; max-width: 960px; }
+  h1 { font: 400 72px/1.05 "Fixture Serif", Georgia, serif; margin: 0 0 24px; }
+  h2 { font: 400 40px/1.1 "Fixture Serif", Georgia, serif; margin: 0 0 16px; }
+  h3 { font: 600 20px/1.2 Helvetica, Arial, sans-serif; margin: 0 0 8px; }
+  p { max-width: 560px; }
+  button { background: #C2512E; color: #FAF7F1; border: 0; border-radius: 999px; padding: 12px 24px; font: 600 16px Helvetica, Arial, sans-serif; }
+  label { display: block; margin: 16px 0 4px; font-size: 14px; }
+  input { padding: 8px; border: 1px solid #cfc6b8; background: #FAF7F1; }
+  /* scroll-triggered reveal */
+  .reveal { opacity: 0; transform: translateY(24px); transition: opacity 600ms ease-out, transform 600ms ease-out; }
+  .reveal.in { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<nav><a href="#work">Work</a><a href="#about">About</a><a href="#contact">Contact</a></nav>
+<section id="top">
+  <h1>Quiet pages, loud type</h1>
+  <p>A small studio making editorial websites with one serif headline and plenty of warm paper.</p>
+  <button>See the work</button>
+</section>
+<section id="work">
+  <h2 class="reveal">Selected work</h2>
+  <h3 class="reveal">Stillpage</h3>
+  <p class="reveal">A reading app with a single column, generous margins and a slow fade between chapters.</p>
+</section>
+<section id="about">
+  <h2 class="reveal">About the studio</h2>
+  <p class="reveal">We draw the grid first, then the type, then everything that moves.</p>
+</section>
+<section id="contact">
+  <h2 class="reveal">Say hello</h2>
+  <label for="email">Email</label>
+  <input id="email" type="email">
+</section>
+<script>
+  const io = new IntersectionObserver(entries => {
+    for (const e of entries) if (e.isIntersecting) e.target.classList.add('in');
+  }, { threshold: 0.2 });
+  document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>

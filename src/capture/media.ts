@@ -333,3 +333,17 @@ export function sha256File(file: string): Promise<string> {
       .on('end', () => resolve(hash.digest('hex')));
   });
 }
+
+// ---------------------------------------------------------------------------
+// Screen recordings
+// ---------------------------------------------------------------------------
+
+/** Converts a Playwright .webm recording to an H.264 .mp4, optionally dropping the first `trimStart` seconds. */
+export async function webmToMp4(src: string, outFile: string, opts: { trimStart?: number } = {}): Promise<void> {
+  const seek = opts.trimStart && opts.trimStart > 0 ? ['-ss', opts.trimStart.toFixed(2)] : [];
+  await ffmpeg([
+    '-loglevel', 'error', '-i', src, ...seek,
+    '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', outFile,
+  ]);
+}
