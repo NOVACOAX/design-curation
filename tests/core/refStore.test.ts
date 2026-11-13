@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  RefNotFoundError, createRef, editRef, findDuplicate, listRefs, normalizeUrl,
+  readRef, refDirName, refFiles, slugify, trashRef, writeRef,
+} from '../../src/core/refStore.ts';
+import { paths } from '../../src/core/config.ts';
+import { minimalRef } from '../helpers.ts';
+
+let tmp: string;
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-refstore-'));
+  process.env.DC_LIBRARY_DIR = tmp;
+});
+afterEach(async () => {
+  delete process.env.DC_LIBRARY_DIR;
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+const stillpage = () =>
+  createRef({ category: 'web', title: 'Stillpage', source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai' } });
+
+test('refDirName pads the id to four digits', () => {
+  expect(refDirName(1, 'stillpage')).toBe('0001-stillpage');
+  expect(refDirName(123, 'x')).toBe('0123-x');
+});
+
+test('slugify lowercases, strips accents, hyphenates and caps at 48 chars', () => {
+  expect(slugify('Still Page — Café!')).toBe('still-page-cafe');
+  expect(slugify('  ---  ')).toBe('');
+  const long = slugify('a'.repeat(40) + ' ' + 'b'.repeat(40));
+  expect(long.length).toBeLessThanOrEqual(48);
+  expect(long.endsWith('-')).toBe(false);
+});
+
+test('createRef assigns sequential padded folders', async () => {
+  const a = await stillpage();
+  const b = await createRef({ category: 'photography', source: { kind: 'upload', platform: 'upload', file_name: 'x.jpg' } });
+  expect(path.basename(a.dir)).toBe('0001-stillpage');
+  expect(b.fm.id).toBe(2);
+  expect(b.fm.title).toBe('Untitled');
+  expect(b.fm.status).toBe('pending');
+  expect(b.fm.capture.state).toBe('queued');
+  const files = refFiles(a);
+  for (const d of [files.source, files.capture, files.frames]) {
+    expect((await fs.stat(d)).isDirectory()).toBe(true);
+  }
+});
+
+test('concurrent createRef calls get distinct ids', async () => {
+  const refs = await Promise.all([stillpage(), stillpage(), stillpage()]);
+  expect(refs.map(r => r.fm.id).sort()).toEqual([1, 2, 3]);
+});
+
+test('ids never reuse a trashed id', async () => {
+  const a = await stillpage();
+  await trashRef(a.fm.id);
+  const b = await stillpage();
+  expect(b.fm.id).toBe(2);
+});
+
+test('trashRef moves the folder to trash and out of the list', async () => {
+  const a = await stillpage();
+  await trashRef(a.fm.id);
+  await expect(fs.stat(a.dir)).rejects.toThrow();
+  expect((await fs.stat(path.join(paths().trash, '0001-stillpage', 'ref.md'))).isFile()).toBe(true);
+  expect((await listRefs()).refs).toHaveLength(0);
+  await expect(readRef(1)).rejects.toBeInstanceOf(RefNotFoundError);
+});
+
+test('readRef finds by id, numeric string, slug and throws RefNotFoundError', async () => {
+  await stillpage();
+  expect((await readRef(1)).fm.title).toBe('Stillpage');
+  expect((await readRef('1')).fm.id).toBe(1);
+  expect((await readRef('stillpage')).fm.id).toBe(1);
+  await expect(readRef(99)).rejects.toBeInstanceOf(RefNotFoundError);
+  await expect(readRef('nope')).rejects.toBeInstanceOf(RefNotFoundError);
+});
+
+test('writeRef round-trips and the body is regenerated', async () => {
+  const a = await stillpage();
+  const fm = { ...a.fm, idea: 'x' };
+  await writeRef({ fm, dir: a.dir });
+  const back = await readRef(1);
+  expect(back.fm).toEqual(fm);
+  const text = await fs.readFile(path.join(a.dir, 'ref.md'), 'utf8');
+  expect(text).toContain('# Stillpage');
+  expect(text).toContain('> x');
+  // a hand edit to the body is overwritten on the next save
+  await fs.writeFile(path.join(a.dir, 'ref.md'), text + '\nHAND EDIT\n');
+  await writeRef(await readRef(1));
+  expect(await fs.readFile(path.join(a.dir, 'ref.md'), 'utf8')).not.toContain('HAND EDIT');
+});
+
+test('writeRef validates and leaves no temp files behind', async () => {
+  const a = await stillpage();
+  const bad = { fm: { ...a.fm, category: 'nope' } as never, dir: a.dir };
+  await expect(writeRef(bad)).rejects.toThrow();
+  await writeRef(a);
+  expect(await fs.readdir(a.dir)).toEqual(expect.not.arrayContaining([expect.stringMatching(/tmp/)]));
+});
+
+test('editRef with lock records locked_fields once', async () => {
+  await stillpage();
+  await editRef(1, { tags: ['a'] }, { lock: true });
+  const r = await editRef(1, { tags: ['b'] }, { lock: true });
+  expect(r.fm.locked_fields).toEqual(['tags']);
+  expect(r.fm.tags).toEqual(['b']);
+  expect((await readRef(1)).fm.locked_fields).toEqual(['tags']);
+});
+
+test('editRef without lock leaves locked_fields alone', async () => {
+  await stillpage();
+  const r = await editRef(1, { title: 'Renamed', user_notes: 'mine' }, { lock: false });
+  expect(r.fm.title).toBe('Renamed');
+  expect(r.fm.user_notes).toBe('mine');
+  expect(r.fm.locked_fields).toEqual([]);
+});
+
+test('editRef re-reads, so it keeps fields written since the caller last looked', async () => {
+  const a = await stillpage();
+  await writeRef({ fm: { ...a.fm, idea: 'fresh idea' }, dir: a.dir });
+  const r = await editRef(1, { tags: ['t'] }, { lock: true });
+  expect(r.fm.idea).toBe('fresh idea');
+});
+
+test('normalizeUrl strips tracking, www, hash and trailing slash', () => {
+  expect(normalizeUrl('https://WWW.Stillpage.ai/?utm_source=x#top')).toBe('https://stillpage.ai');
+  expect(normalizeUrl('https://stillpage.ai/work/')).toBe('https://stillpage.ai/work');
+  expect(normalizeUrl('https://x.com/a?fbclid=1&igsh=2&si=3&ref=4&utm_medium=5&keep=1')).toBe('https://x.com/a?keep=1');
+  expect(normalizeUrl('not a url')).toBe('not a url');
+});
+
+test('findDuplicate matches normalized urls', async () => {
+  const a = await stillpage();
+  await writeRef({ fm: { ...a.fm, source: { kind: 'link', platform: 'website', url: 'https://www.stillpage.ai/?utm_source=x' } }, dir: a.dir });
+  expect(await findDuplicate({ url: 'https://stillpage.ai' })).toBe(1);
+  expect(await findDuplicate({ url: 'https://other.example' })).toBeNull();
+});
+
+test('findDuplicate matches file hashes', async () => {
+  const a = await createRef({ category: 'photography', source: { kind: 'upload', platform: 'upload', file_name: 'x.jpg', hash: 'abc123' } });
+  expect(await findDuplicate({ hash: 'abc123' })).toBe(a.fm.id);
+  expect(await findDuplicate({ hash: 'zzz' })).toBeNull();
+  expect(await findDuplicate({})).toBeNull();
+});
+
+test('listRefs reports unreadable refs instead of throwing', async () => {
+  await stillpage();
+  await fs.mkdir(path.join(paths().refs, '0002-broken'), { recursive: true });
+  await fs.writeFile(path.join(paths().refs, '0002-broken', 'ref.md'), 'not: [valid');
+  const { refs, errors } = await listRefs();
+  expect(refs).toHaveLength(1);
+  expect(errors).toHaveLength(1);
+  expect(errors[0].dir).toMatch(/0002-broken/);
+  expect(errors[0].message.length).toBeGreaterThan(0);
+});
+
+test('listRefs reports a folder without ref.md and survives a missing refs dir', async () => {
+  expect(await listRefs()).toEqual({ refs: [], errors: [] });
+  await fs.mkdir(path.join(paths().refs, '0005-empty'), { recursive: true });
+  const { refs, errors } = await listRefs();
+  expect(refs).toEqual([]);
+  expect(errors[0].dir).toMatch(/0005-empty/);
+});
+
+test('listRefs reports front matter that fails the schema', async () => {
+  const dir = path.join(paths().refs, '0003-bad');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'ref.md'), '---\nid: 3\ntitle: Missing everything\n---\n');
+  const { refs, errors } = await listRefs();
+  expect(refs).toEqual([]);
+  expect(errors[0].message).toMatch(/slug|category|source/);
+});
+
+test('refFiles returns absolute paths inside the ref folder', async () => {
+  const a = await stillpage();
+  const f = refFiles(a);
+  expect(f.thumb).toBe(path.join(a.dir, 'thumb.webp'));
+  expect(f.source).toBe(path.join(a.dir, 'source'));
+  expect(path.isAbsolute(f.capture)).toBe(true);
+  expect(f.frames).toBe(path.join(a.dir, 'frames'));
+});
+
+test('minimalRef survives a write and read', async () => {
+  const dir = path.join(paths().refs, '0001-stillpage');
+  await writeRef({ fm: minimalRef({ tags: ['a', 'b'] }), dir });
+  expect((await readRef(1)).fm.tags).toEqual(['a', 'b']);
+});
