@@ -7,6 +7,7 @@ import {
   readRef, refDirName, refFiles, slugify, trashRef, writeRef,
 } from '../../src/core/refStore.ts';
 import { paths } from '../../src/core/config.ts';
+import { closeIndex } from '../../src/core/searchIndex.ts';
 import { minimalRef } from '../helpers.ts';
 
 let tmp: string;
@@ -15,6 +16,7 @@ beforeEach(async () => {
   process.env.DC_LIBRARY_DIR = tmp;
 });
 afterEach(async () => {
+  closeIndex();
   delete process.env.DC_LIBRARY_DIR;
   await fs.rm(tmp, { recursive: true, force: true });
 });

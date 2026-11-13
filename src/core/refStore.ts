@@ -7,6 +7,7 @@ import { RefFrontMatter } from './schema.ts';
 import type { Source } from './schema.ts';
 import { describeError, parseRefFile, stringifyRefFile } from './frontmatter.ts';
 import { renderBody } from './body.ts';
+import { removeRef, upsertRef } from './searchIndex.ts';
 
 export { renderBody };
 
@@ -146,6 +147,16 @@ export async function writeRef(ref: Ref): Promise<void> {
     await fs.rm(tmp, { force: true });
     throw error;
   }
+  indexSafely(() => upsertRef(fm, ref.dir));
+}
+
+/** The index is a cache; the files are the truth, so index trouble never fails a write. */
+function indexSafely(update: () => void): void {
+  try {
+    update();
+  } catch (error) {
+    console.warn(`Search index not updated (run \`pnpm run reindex\`): ${describeError(error)}`);
+  }
 }
 
 export async function listRefs(): Promise<{ refs: Ref[]; errors: { dir: string; message: string }[] }> {
@@ -181,6 +192,7 @@ export async function trashRef(id: number): Promise<void> {
   const { trash } = paths();
   await fs.mkdir(trash, { recursive: true });
   await fs.rename(dir, path.join(trash, path.basename(dir)));
+  indexSafely(() => removeRef(id));
 }
 
 const TRACKING_PARAMS = new Set(['fbclid', 'igsh', 'si', 'ref']);

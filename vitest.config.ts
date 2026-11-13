@@ -2,6 +2,8 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
+    // node:sqlite is experimental in Node 24; keep its warning out of test output.
+    execArgv: ['--disable-warning=ExperimentalWarning'],
     projects: [
       {
         test: {
