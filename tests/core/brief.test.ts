@@ -1,0 +1,70 @@
+import { expect, test } from 'vitest';
+import { renderBrief } from '../../src/core/brief.ts';
+import { applyAnalysis } from '../../src/core/analysis.ts';
+import type { Ref } from '../../src/core/refStore.ts';
+import { minimalRef, motionRef, photoAnalysis, webAnalysis } from '../helpers.ts';
+import type { Analysis } from '../../src/core/schema.ts';
+
+function webRef(id: number, title: string, overrides: Partial<Analysis> = {}): Ref {
+  const fm = applyAnalysis(minimalRef({ id, title, slug: title.toLowerCase() }), webAnalysis(overrides), 'warm-editorial-ui');
+  return { fm, dir: `/library/refs/000${id}-${title.toLowerCase()}` };
+}
+
+test('brief for one ref has the breakdown without a combined section', () => {
+  const md = renderBrief([webRef(1, 'Stillpage')], 'brief');
+  expect(md).toMatch('# Stillpage');
+  expect(md).toMatch('#F3EEE6');
+  expect(md).toMatch('ground');
+  expect(md).toMatch('Instrument Serif');
+  expect(md).toMatch('12-column grid');
+  expect(md).toMatch('Hero lines rise 14px');
+  expect(md).toMatch('Carry over');
+  expect(md).not.toMatch('Combined direction');
+});
+
+test('brief for two refs has both titles and a combined direction', () => {
+  const a = webRef(1, 'Stillpage');
+  const b = webRef(2, 'Castle', {
+    direction_web_app: {
+      carry_over: ['Single 12-column grid with 96px outer margins', 'Hairline 1px #CFC6B8 rules'],
+      adapt: ['Use two weights only'],
+      avoid: ['Drop shadows heavier than 0 8px 24px at 8% black', 'Gradients'],
+    },
+  });
+  const md = renderBrief([a, b], 'brief');
+  expect(md).toMatch('## Stillpage');
+  expect(md).toMatch('## Castle');
+  expect(md).toMatch('Combined direction');
+  const combined = md.slice(md.indexOf('Combined direction'));
+  expect(combined.match(/Single 12-column grid/g)).toHaveLength(1);
+  expect(combined).toMatch('Hairline 1px #CFC6B8 rules');
+  expect(combined.match(/Drop shadows heavier/g)).toHaveLength(1);
+  expect(combined).toMatch('Gradients');
+});
+
+test('brief includes tool settings and marks estimates', () => {
+  const fm = applyAnalysis(minimalRef({ category: 'photography', title: 'Shot' }), photoAnalysis(), 'warm-film-light');
+  const md = renderBrief([{ fm, dir: '/x' }], 'brief');
+  expect(md).toMatch('Highlights2012');
+  expect(md).toMatch('-40');
+  expect(md).toMatch('Dodge the window edge');
+  expect(md).toMatch('#D9A66C (est.)');
+});
+
+test('style-guide brief uses the Motion Graphics outline', () => {
+  const md = renderBrief([motionRef()], 'style-guide');
+  expect(md).toMatch('## 1. The look in one line');
+  expect(md).toMatch('| Role | Reference (measured) | Your brand (fill in) |');
+  expect(md).toMatch('## 2. Palette (hex)');
+  for (const h of ['## 3. Type', '## 4. Shot lengths & rhythm', '## 5. Transitions', '## 6. Movement', '## 7. Holds', '## 8. Accent rules', '## 9. Never do', '## 10. Output']) {
+    expect(md).toMatch(h);
+  }
+  expect(md).toMatch('#F5F1EC');
+  expect(md).toMatch('Cut map 2.4s');
+  expect(md).toMatch('1920x1080, 30fps, 33s');
+  expect(md).toMatch('pause.mp4');
+});
+
+test('style-guide on a non-motion ref throws', () => {
+  expect(() => renderBrief([webRef(1, 'Stillpage')], 'style-guide')).toThrow(/Motion Graphics/);
+});
