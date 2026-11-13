@@ -1,6 +1,6 @@
 import matter from 'gray-matter';
 import YAML from 'yaml';
-import { RefFrontMatter } from './schema.ts';
+import { Family, RefFrontMatter } from './schema.ts';
 
 const options = {
   engines: {
@@ -32,4 +32,15 @@ export function parseRefFile(text: string): { fm: RefFrontMatter; body: string }
 export function stringifyRefFile(fm: RefFrontMatter, body: string): string {
   const valid = RefFrontMatter.parse(fm);
   return matter.stringify(body, valid, options);
+}
+
+/** Parse the text of a family file. Throws if the YAML is broken or the front matter fails the schema. */
+export function parseFamilyFile(text: string): { family: Family; body: string } {
+  const parsed = matter(text, options);
+  return { family: Family.parse(parsed.data), body: parsed.content };
+}
+
+/** Validate the family and serialise it with the given body. */
+export function stringifyFamilyFile(family: Family, body: string): string {
+  return matter.stringify(body, Family.parse(family), options);
 }
