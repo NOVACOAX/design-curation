@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { CAPTURE_TIMEOUTS } from '../core/config.ts';
 import { refFiles, writeRef } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
 import { CaptureError } from './video.ts';
@@ -66,8 +67,21 @@ export function parseWhatships(html: string, markdown: string): WhatshipsMeta {
   };
 }
 
+function isTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
 async function fetchText(url: string, accept: string): Promise<string> {
-  const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: accept } });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: { 'User-Agent': USER_AGENT, Accept: accept },
+      signal: AbortSignal.timeout(CAPTURE_TIMEOUTS.whatshipsPageMs),
+    });
+  } catch (error) {
+    if (isTimeout(error)) throw new CaptureError('other', `whatships timed out loading ${url}`);
+    throw error;
+  }
   if (!res.ok) throw new CaptureError('unavailable', `whatships returned HTTP ${res.status} for ${url}`);
   return res.text();
 }
@@ -88,15 +102,19 @@ export async function captureWhatships(ref: Ref): Promise<{ videoFile: string; m
   const videoFile = path.join(sourceDir, 'video.mp4');
   const partFile = `${videoFile}.part`;
 
-  const res = await fetch(meta.videoUrl, { headers: { 'User-Agent': USER_AGENT } });
-  if (!res.ok || !res.body) {
-    throw new CaptureError('unavailable', `Video download returned HTTP ${res.status}`);
-  }
   try {
+    const res = await fetch(meta.videoUrl, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(CAPTURE_TIMEOUTS.whatshipsVideoMs),
+    });
+    if (!res.ok || !res.body) {
+      throw new CaptureError('unavailable', `Video download returned HTTP ${res.status}`);
+    }
     await pipeline(Readable.fromWeb(res.body as never), createWriteStream(partFile));
     await fs.rename(partFile, videoFile);
   } catch (error) {
     await fs.rm(partFile, { force: true });
+    if (isTimeout(error)) throw new CaptureError('other', 'whatships video download timed out');
     throw error;
   }
 

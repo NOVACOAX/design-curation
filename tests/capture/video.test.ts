@@ -6,16 +6,17 @@ import path from 'node:path';
 type Callback = (err: Error | null, stdout: string, stderr: string) => void;
 type ExecImpl = (cmd: string, args: string[], cb: Callback) => void;
 
-const mock = vi.hoisted(() => ({ impl: null as unknown, calls: [] as { cmd: string; args: string[] }[] }));
+const mock = vi.hoisted(() => ({ impl: null as unknown, calls: [] as { cmd: string; args: string[]; opts: { timeout?: number } }[] }));
 
 vi.mock('node:child_process', () => ({
-  execFile: (cmd: string, args: string[], _opts: unknown, cb: Callback) => {
-    mock.calls.push({ cmd, args });
+  execFile: (cmd: string, args: string[], opts: { timeout?: number }, cb: Callback) => {
+    mock.calls.push({ cmd, args, opts });
     (mock.impl as ExecImpl)(cmd, args, cb);
   },
 }));
 
 const { CaptureError, downloadVideo } = await import('../../src/capture/video.ts');
+const { CAPTURE_TIMEOUTS } = await import('../../src/core/config.ts');
 
 let refDir: string;
 
@@ -110,5 +111,23 @@ describe('downloadVideo', () => {
     }) satisfies ExecImpl;
     const error = await downloadVideo('https://youtu.be/abc', refDir, {}).catch(e => e);
     expect(error.kind).toBe('no_video');
+  });
+
+  test('yt-dlp gets a timeout: the configured default, or the option', async () => {
+    fakeSuccess();
+    await downloadVideo('https://youtu.be/abc', refDir, {});
+    expect(mock.calls[0]!.opts.timeout).toBe(CAPTURE_TIMEOUTS.ytDlpMs);
+    expect(CAPTURE_TIMEOUTS.ytDlpMs).toBe(15 * 60_000);
+    await downloadVideo('https://youtu.be/abc', refDir, { timeout: 1234 });
+    expect(mock.calls[1]!.opts.timeout).toBe(1234);
+  });
+
+  test('a killed (timed out) yt-dlp becomes CaptureError other: yt-dlp timed out', async () => {
+    mock.impl = ((_cmd, _args, cb) =>
+      cb(Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM' }), '', 'partial output')) satisfies ExecImpl;
+    const error = await downloadVideo('https://youtu.be/abc', refDir, {}).catch(e => e);
+    expect(error).toBeInstanceOf(CaptureError);
+    expect(error.kind).toBe('other');
+    expect(error.message).toBe('yt-dlp timed out');
   });
 });

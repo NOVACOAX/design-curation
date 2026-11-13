@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -15,28 +16,35 @@ export type ContextOptions = { headed?: boolean; recordVideoDir?: string };
 
 /** Callers queue here: Chromium cannot open one profile directory twice. */
 let queueTail: Promise<void> = Promise.resolve();
-/** Callers that are running or waiting, and the mode they asked for. */
-let inUse = 0;
-let inUseHeaded = false;
+/** Headed (sign-in) callers that are running or waiting. */
+let headedCount = 0;
+
+/** Thrown when a headless capture asks for the profile while a sign-in window is open or waiting for it. */
+export class ProfileBusyError extends Error {
+  constructor() {
+    super(
+      'The browser profile is busy with a sign-in window; try the capture again once it has been closed.',
+    );
+    this.name = 'ProfileBusyError';
+  }
+}
+
+/** Emits `'closed'` when the last sign-in window has closed and the profile is free for captures again. */
+export const signInEvents = new EventEmitter();
 
 /**
  * Runs `fn` with the shared Playwright profile (`paths().profile`), keeping the user's sign-ins between runs.
- * Callers of the same kind wait their turn. A headed window and a headless run can't share the profile,
- * so asking for the other kind while one is in use is rejected instead of left to hang.
+ * Callers take turns. A headed sign-in window waits for a running capture to finish, so the user is never
+ * turned away; a headless capture asked for while a sign-in window is open (or waiting) is rejected with
+ * `ProfileBusyError`, and the caller retries after `signInEvents` emits `'closed'`.
  */
 export async function withContext<T>(
   fn: (ctx: BrowserContext) => Promise<T>,
   opts: ContextOptions = {},
 ): Promise<T> {
   const headed = Boolean(opts.headed);
-  if (inUse > 0 && inUseHeaded !== headed) {
-    throw new Error(
-      `The browser profile is busy with a ${inUseHeaded ? 'sign-in window' : 'background capture'}; ` +
-        `try the ${headed ? 'sign-in window' : 'capture'} again once it has finished.`,
-    );
-  }
-  inUse++;
-  inUseHeaded = headed;
+  if (!headed && headedCount > 0) throw new ProfileBusyError();
+  if (headed) headedCount++;
 
   const previous = queueTail;
   let release!: () => void;
@@ -60,8 +68,8 @@ export async function withContext<T>(
       await ctx.close().catch(() => undefined);
     }
   } finally {
-    inUse--;
     release();
+    if (headed && --headedCount === 0) signInEvents.emit('closed');
   }
 }
 

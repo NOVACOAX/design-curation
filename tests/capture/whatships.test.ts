@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { captureWhatships, parseWhatships } from '../../src/capture/whatships.ts';
 import { createRef, readRef } from '../../src/core/refStore.ts';
+import { CAPTURE_TIMEOUTS } from '../../src/core/config.ts';
 
 const fixtures = path.join(import.meta.dirname, '..', 'fixtures', 'whatships');
 const html = await fs.readFile(path.join(fixtures, 'figma-3d-transforms.html'), 'utf8');
@@ -70,4 +71,31 @@ test('captureWhatships streams the twimg video and records the original post', a
   expect(saved.fm.source.original_post).toBe('https://x.com/figma/status/2120926665790681354');
   expect(saved.fm.source.author).toBe('@figma');
   expect(await fs.readdir(path.join(ref.dir, 'source'))).toEqual(['video.mp4']);
+});
+
+test('every whatships fetch carries an abort signal, and a hung one becomes a clear error', async () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => {
+    signals.push(init?.signal);
+    if (url === PAGE) {
+      return new Response(init?.headers?.Accept === 'text/markdown' ? md : html, { status: 200 });
+    }
+    // The video request never answers; it only ends when the signal fires.
+    return new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason));
+    });
+  });
+  const saved = { ...CAPTURE_TIMEOUTS };
+  CAPTURE_TIMEOUTS.whatshipsVideoMs = 50;
+  try {
+    const ref = await createRef({ category: 'motion', source: { kind: 'link', platform: 'whatships', url: PAGE } });
+    await expect(captureWhatships(ref)).rejects.toThrow(/timed out/);
+    expect(signals).toHaveLength(3);
+    expect(signals.every(signal => signal instanceof AbortSignal)).toBe(true);
+    expect(await fs.readdir(path.join(ref.dir, 'source'))).toEqual([]);
+  } finally {
+    Object.assign(CAPTURE_TIMEOUTS, saved);
+  }
+  expect(saved.whatshipsVideoMs).toBe(10 * 60_000);
+  expect(saved.whatshipsPageMs).toBe(60_000);
 });

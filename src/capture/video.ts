@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { CAPTURE_TIMEOUTS } from '../core/config.ts';
 
 export type CaptureErrorKind = 'signin' | 'no_video' | 'unavailable' | 'other';
 
@@ -26,7 +27,12 @@ export function classifyYtDlpError(stderr: string): CaptureErrorKind {
 
 export type VideoInfo = { title?: string; uploader?: string; webpage_url?: string; duration?: number };
 
-export type DownloadOptions = { cookiesFile?: string; range?: { start: number; end: number } };
+export type DownloadOptions = {
+  cookiesFile?: string;
+  range?: { start: number; end: number };
+  /** Kill yt-dlp after this many ms. Default `CAPTURE_TIMEOUTS.ytDlpMs`. */
+  timeout?: number;
+};
 
 function ytDlpBinary(): string {
   return process.env.DC_YTDLP || 'yt-dlp';
@@ -36,14 +42,18 @@ function tail(text: string, lines = 8): string {
   return text.trim().split('\n').slice(-lines).join('\n');
 }
 
-function runYtDlp(args: string[]): Promise<void> {
+function runYtDlp(args: string[], timeout: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile(ytDlpBinary(), args, { maxBuffer: 64 * 1024 * 1024 }, (err, _stdout, stderr) => {
+    execFile(ytDlpBinary(), args, { maxBuffer: 64 * 1024 * 1024, timeout }, (err, _stdout, stderr) => {
       if (!err) {
         resolve();
         return;
       }
       const text = String(stderr || '');
+      if ((err as { killed?: boolean }).killed) {
+        reject(new CaptureError('other', 'yt-dlp timed out'));
+        return;
+      }
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         reject(new CaptureError('other', `yt-dlp was not found (${ytDlpBinary()}). Install it or set DC_YTDLP.`));
         return;
@@ -82,7 +92,7 @@ export async function downloadVideo(
   if (opts.range) args.push('--download-sections', `*${opts.range.start}-${opts.range.end}`);
   args.push(url);
 
-  await runYtDlp(args);
+  await runYtDlp(args, opts.timeout ?? CAPTURE_TIMEOUTS.ytDlpMs);
 
   const file = await findOutput(sourceDir);
   if (!file) throw new CaptureError('no_video', 'yt-dlp finished but wrote no video file');

@@ -53,7 +53,7 @@ vi.mock('playwright', () => ({
   },
 }));
 
-const { withContext, openSignIn, exportCookies } = await import('../../src/capture/browser.ts');
+const { withContext, openSignIn, exportCookies, ProfileBusyError, signInEvents } = await import('../../src/capture/browser.ts');
 
 let tmp: string;
 const savedProfile = process.env.DC_PROFILE_DIR;
@@ -116,22 +116,75 @@ describe('withContext', () => {
     expect(order).toEqual(['first start', 'first end', 'second start']);
   });
 
-  test('rejects clearly when the other kind of window is requested while one is in use', async () => {
-    let finish!: () => void;
-    const headless = withContext(() => new Promise<void>(resolve => { finish = resolve; }));
-    await vi.waitFor(() => expect(mock.launches).toHaveLength(1));
-    await expect(withContext(async () => undefined, { headed: true })).rejects.toThrow(/profile is busy/);
-    finish();
-    await headless;
+  test('a headed sign-in waits for a running headless capture instead of being rejected', async () => {
+    const order: string[] = [];
+    let finishCapture!: () => void;
+    const capture = withContext(async () => {
+      order.push('capture start');
+      await new Promise<void>(resolve => { finishCapture = resolve; });
+      order.push('capture end');
+    });
+    await vi.waitFor(() => expect(order).toContain('capture start'));
+    const signIn = withContext(async () => { order.push('sign-in start'); }, { headed: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(order).toEqual(['capture start']);
+    expect(mock.launches).toHaveLength(1);
+    finishCapture();
+    await Promise.all([capture, signIn]);
+    expect(order).toEqual(['capture start', 'capture end', 'sign-in start']);
+    expect(launchOpts(1).headless).toBe(false);
+  });
 
+  test('a headless capture is rejected while a sign-in window is open or waiting', async () => {
     let finishHeaded!: () => void;
     const headed = withContext(() => new Promise<void>(resolve => { finishHeaded = resolve; }), { headed: true });
-    await vi.waitFor(() => expect(mock.launches).toHaveLength(2));
-    await expect(withContext(async () => undefined)).rejects.toThrow(/profile is busy/);
+    await vi.waitFor(() => expect(mock.launches).toHaveLength(1));
+    const error = await withContext(async () => undefined).catch(e => e);
+    expect(error).toBeInstanceOf(ProfileBusyError);
+    expect(error.message).toMatch(/profile is busy/);
     finishHeaded();
     await headed;
     // A rejected request leaves nothing locked.
     await expect(withContext(async () => 'ok')).resolves.toBe('ok');
+  });
+
+  test('a headless capture is also rejected while a sign-in is only waiting its turn', async () => {
+    let finishCapture!: () => void;
+    const capture = withContext(() => new Promise<void>(resolve => { finishCapture = resolve; }));
+    await vi.waitFor(() => expect(mock.launches).toHaveLength(1));
+    const signIn = withContext(async () => undefined, { headed: true });
+    await expect(withContext(async () => undefined)).rejects.toBeInstanceOf(ProfileBusyError);
+    finishCapture();
+    await Promise.all([capture, signIn]);
+  });
+
+  test('signInEvents emits "closed" once the last sign-in window is done', async () => {
+    const closed = vi.fn();
+    signInEvents.on('closed', closed);
+    try {
+      let finishFirst!: () => void;
+      const first = withContext(() => new Promise<void>(resolve => { finishFirst = resolve; }), { headed: true });
+      const second = withContext(async () => undefined, { headed: true });
+      await vi.waitFor(() => expect(mock.launches).toHaveLength(1));
+      finishFirst();
+      await Promise.all([first, second]);
+      expect(closed).toHaveBeenCalledTimes(1); // not between the two windows
+      await withContext(async () => undefined); // headless runs do not signal
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      signInEvents.off('closed', closed);
+    }
+  });
+
+  test('signInEvents also emits when a sign-in fails to start', async () => {
+    const closed = vi.fn();
+    signInEvents.on('closed', closed);
+    try {
+      await expect(withContext(async () => { throw new Error('boom'); }, { headed: true })).rejects.toThrow('boom');
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      signInEvents.off('closed', closed);
+    }
   });
 });
 
