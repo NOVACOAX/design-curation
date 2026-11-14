@@ -1,0 +1,337 @@
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { closeIndex } from '../../src/core/searchIndex.ts';
+import { proposeFamily } from '../../src/core/families.ts';
+import { createRef, readRef, writeRef, refFiles } from '../../src/core/refStore.ts';
+import type { Ref } from '../../src/core/refStore.ts';
+import { createMcpServer } from '../../src/mcp/server.ts';
+import { photoAnalysis, webAnalysis } from '../helpers.ts';
+
+let tmp: string;
+let client: Client;
+
+type Item = { type: string; text?: string; data?: string; mimeType?: string };
+type Result = { content: Item[]; isError?: boolean };
+
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-mcp-'));
+  process.env.DC_LIBRARY_DIR = tmp;
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer().connect(serverSide);
+  client = new Client({ name: 'test', version: '0' });
+  await client.connect(clientSide);
+});
+afterEach(async () => {
+  await client.close();
+  closeIndex();
+  delete process.env.DC_LIBRARY_DIR;
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<Result> {
+  return (await client.callTool({ name, arguments: args })) as Result;
+}
+const textOf = (r: Result): string => r.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+const imagesOf = (r: Result): Item[] => r.content.filter(c => c.type === 'image');
+
+async function png(file: string, width = 120, height = 80): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await sharp({ create: { width, height, channels: 3, background: '#C2512E' } }).png().toFile(file);
+}
+
+async function makeRef(input: Parameters<typeof createRef>[0], patch: (ref: Ref) => void = () => {}): Promise<Ref> {
+  const ref = await createRef(input);
+  ref.fm.capture = { state: 'done', updated: ref.fm.added };
+  patch(ref);
+  await writeRef(ref);
+  return ref;
+}
+
+const link = { kind: 'link', platform: 'website', url: 'https://example.com/' } as const;
+
+async function webFixture(): Promise<Ref> {
+  const ref = await makeRef({ category: 'web', title: 'Stillpage', source: link }, r => { r.fm.tags = ['editorial']; r.fm.family = 'warm-editorial-ui'; });
+  const { capture } = refFiles(ref);
+  await png(path.join(capture, 'desktop.png'), 2400, 1500);
+  await png(path.join(capture, 'tablet.png'));
+  await png(path.join(capture, 'mobile.png'), 390, 844);
+  await png(path.join(capture, 'full-page.png'), 400, 3500);
+  await fs.writeFile(path.join(capture, 'styles.json'), '{"fonts":["Instrument Serif"]}');
+  await fs.writeFile(path.join(capture, 'page.md'), `# Stillpage\n${'x'.repeat(4000)}`);
+  return ref;
+}
+
+/** A motion ref with one contact sheet and 19 sparse frames: 20 images, so 3 pages. */
+async function motionFixture(): Promise<Ref> {
+  const ref = await makeRef({ category: 'motion', title: 'Pause film', source: { kind: 'upload', platform: 'upload', file_name: 'pause.mp4' } });
+  const { frames, source } = refFiles(ref);
+  await fs.writeFile(path.join(source, 'pause.mp4'), 'not really a video');
+  await png(path.join(frames, 'contact_sheet_1.jpg'), 1280, 720);
+  const sparse = [];
+  for (let i = 1; i <= 19; i++) {
+    const name = `frame_${String(i).padStart(3, '0')}.jpg`;
+    await png(path.join(frames, name));
+    sparse.push({ file: `frames/${name}`, t: i });
+  }
+  const manifest = { duration: 20, fps: 30, width: 1920, height: 1080, sparse, sheets: [{ file: 'frames/contact_sheet_1.jpg', cells: [] }] };
+  await fs.writeFile(path.join(frames, 'frames.json'), JSON.stringify(manifest));
+  return ref;
+}
+
+test('lists all tools with descriptions', async () => {
+  const { tools } = await client.listTools();
+  expect(tools.map(t => t.name).sort()).toEqual(['get_brief', 'get_family', 'get_ref', 'get_ref_for_analysis', 'list_categories', 'list_families', 'list_pending', 'merge_families', 'reanalyse_ref', 'rename_family', 'review_families', 'save_analysis', 'search_refs', 'update_family', 'update_ref']);
+  expect(tools.every(t => (t.description ?? '').length > 30)).toBe(true);
+});
+
+test('get_ref returns markdown, paths and at least one image', async () => {
+  await webFixture();
+  const r = await call('get_ref', { ref: 'stillpage' });
+  expect(r.content[0].text).toMatch('/capture/desktop.png');
+  expect(r.content[0].text).toMatch('# Stillpage');
+  const images = imagesOf(r);
+  expect(images.map(i => i.mimeType)).toEqual(['image/jpeg', 'image/jpeg']);
+  const meta = await sharp(Buffer.from(images[0].data!, 'base64')).metadata();
+  expect(meta.format).toBe('jpeg');
+  expect(Math.max(meta.width!, meta.height!)).toBeLessThanOrEqual(1568);
+});
+
+test('get_ref finds a ref by id or title, honours include_media, and reports a miss as a tool error', async () => {
+  await webFixture();
+  expect(textOf(await call('get_ref', { ref: '1' }))).toMatch('Stillpage');
+  const byTitle = await call('get_ref', { ref: 'Stillpage', include_media: false });
+  expect(textOf(byTitle)).toMatch('# Stillpage');
+  expect(imagesOf(byTitle)).toHaveLength(0);
+  const miss = await call('get_ref', { ref: 'nothing-like-this' });
+  expect(miss.isError).toBe(true);
+  expect(textOf(miss).split('\n')).toHaveLength(1);
+});
+
+test('get_ref falls back to a title search when the words are not a slug', async () => {
+  await webFixture();
+  const r = await call('get_ref', { ref: 'still', include_media: false });
+  expect(r.isError).toBeFalsy();
+  expect(textOf(r)).toMatch('# Stillpage');
+});
+
+test('get_ref for photography appends Lightroom JSON and uses source images', async () => {
+  const ref = await makeRef({ category: 'photography', title: 'Winter window', source: { kind: 'upload', platform: 'upload', file_name: 'w.jpg' } },
+    r => { r.fm.tool_settings = { lightroom: { Highlights2012: -40, Vibrance: 12 } }; });
+  await png(path.join(refFiles(ref).source, 'w.png'));
+  const r = await call('get_ref', { ref: 'winter-window' });
+  expect(textOf(r)).toMatch(/"Highlights2012": -40/);
+  expect(imagesOf(r)).toHaveLength(1);
+});
+
+test('get_ref for motion notes style-guide, the video path, a contact sheet and two key frames', async () => {
+  await motionFixture();
+  const r = await call('get_ref', { ref: 'pause-film' });
+  expect(textOf(r)).toMatch(/format "style-guide"/);
+  expect(textOf(r)).toMatch(/Original video: .*\/source\/pause\.mp4/);
+  expect(imagesOf(r)).toHaveLength(3);
+});
+
+test('get_ref skips missing files silently', async () => {
+  await makeRef({ category: 'web', title: 'Bare', source: link });
+  const r = await call('get_ref', { ref: 'bare' });
+  expect(r.isError).toBeFalsy();
+  expect(imagesOf(r)).toHaveLength(0);
+});
+
+test('search_refs, list_categories and list_families', async () => {
+  await webFixture();
+  await proposeFamily({ name: 'Warm editorial UI', idea: 'Paper-toned editorial pages', traits: ['serif'], how_to_apply: ['Use one serif'] });
+  expect(textOf(await call('search_refs', { query: 'stillpage' }))).toBe('#1 stillpage — Stillpage · web · warm-editorial-ui · editorial');
+  expect(textOf(await call('search_refs', { query: 'zzzz' }))).toBe('No refs match.');
+  expect(textOf(await call('list_categories'))).toMatch(/web \(Web\): 1/);
+  expect(textOf(await call('list_families'))).toMatch(/warm-editorial-ui — Warm editorial UI · proposed · 1 members/);
+  const family = textOf(await call('get_family', { slug: 'warm-editorial-ui' }));
+  expect(family).toMatch(/Paper-toned editorial pages/);
+  expect(family).toMatch(/#1 stillpage/);
+  const missing = await call('get_family', { slug: 'nope' });
+  expect(missing.isError).toBe(true);
+});
+
+test('list_pending separates ready refs from refs that cannot be analysed yet', async () => {
+  expect(textOf(await call('list_pending'))).toBe('No refs are ready to analyse.');
+  await makeRef({ category: 'web', title: 'Ready one', source: link });
+  await createRef({ category: 'web', title: 'Queued one', source: link });
+  await makeRef({ category: 'web', title: 'Login wall', source: link }, r => { r.fm.capture = { state: 'signin_needed', updated: r.fm.added }; });
+  await makeRef({ category: 'web', title: 'Dead link', source: link }, r => { r.fm.status = 'capture_failed'; r.fm.capture = { state: 'failed', error: 'HTTP 404', updated: r.fm.added }; });
+  const out = textOf(await call('list_pending'));
+  const [ready, notReady] = out.split('Not ready yet:');
+  expect(ready).toMatch(/1 ready to analyse:\n#1 ready-one/);
+  expect(ready).not.toMatch(/queued-one/);
+  expect(notReady).toMatch(/queued-one.*waiting to be captured/);
+  expect(notReady).toMatch(/login-wall.*sign-in needed/);
+  expect(notReady).toMatch(/dead-link.*capture failed: HTTP 404/);
+});
+
+test('get_ref_for_analysis puts the guide on page 1 only and ends with the paging line', async () => {
+  await webFixture();
+  await proposeFamily({ name: 'Warm editorial UI', idea: 'Paper-toned editorial pages', traits: ['serif'], how_to_apply: [] });
+  const r = await call('get_ref_for_analysis', { ref: '1' });
+  const t = r.content[0].text!;
+  expect(t).toMatch(/Instrument Serif/);
+  expect(t).toMatch('"url": "https://example.com/"');
+  expect(t).toMatch('warm-editorial-ui');
+  expect(t).toMatch('[truncated at 3000 characters]');
+  expect(t).not.toMatch('x'.repeat(3001));
+  // desktop, tablet, mobile, 3 full-page slices
+  expect(imagesOf(r)).toHaveLength(6);
+  expect(t.trimEnd().endsWith('Page 1 of 1.')).toBe(true);
+});
+
+test('get_ref_for_analysis pages images at 8 per page', async () => {
+  await motionFixture();
+  const p1 = await call('get_ref_for_analysis', { ref: 'pause-film' });
+  expect(p1.content[0].text).toMatch('Page 1 of 3');
+  expect(p1.content[0].text).toMatch('page: 2');
+  expect(p1.content[0].text).toMatch(/contact sheet contact_sheet_1\.jpg/);
+  expect(imagesOf(p1)).toHaveLength(8);
+  const p2 = await call('get_ref_for_analysis', { ref: 'pause-film', page: 2 });
+  expect(p2.content[0].text).toMatch('Page 2 of 3');
+  expect(p2.content[0].text).not.toMatch('capture/styles.json');
+  expect(p2.content[0].text).not.toMatch('Families');
+  expect(imagesOf(p2)).toHaveLength(8);
+  const p3 = await call('get_ref_for_analysis', { ref: 'pause-film', page: 3 });
+  expect(p3.content[0].text!.trimEnd().endsWith('Page 3 of 3.')).toBe(true);
+  expect(p3.content[0].text!).not.toMatch('page: 4');
+  expect(imagesOf(p3)).toHaveLength(4);
+  const beyond = await call('get_ref_for_analysis', { ref: 'pause-film', page: 4 });
+  expect(beyond.isError).toBe(true);
+});
+
+test('get_ref_for_analysis on a ref without images is Page 1 of 1', async () => {
+  await makeRef({ category: 'web', title: 'Bare', source: link });
+  const r = await call('get_ref_for_analysis', { ref: 'bare' });
+  expect(r.content[0].text).toMatch('Page 1 of 1');
+  expect(imagesOf(r)).toHaveLength(0);
+});
+
+test('save_analysis rejects invalid input with named errors and accepts a fixed one', async () => {
+  await webFixture();
+  const bad = await call('save_analysis', { ref: '1', analysis: { idea: 'x' } });
+  expect(bad.isError).toBe(true);
+  expect(bad.content[0].text).toMatch(/sections\.layout/);
+  expect(textOf(bad).split('\n').filter(l => l.startsWith('sections.')).length).toBeGreaterThan(1);
+
+  await proposeFamily({ name: 'Warm editorial UI', idea: 'Paper-toned editorial pages', traits: ['serif'], how_to_apply: [] });
+  const ok = await call('save_analysis', { ref: '1', analysis: webAnalysis() });
+  expect(ok.isError).toBeFalsy();
+  expect(textOf(ok)).toMatch(/^Saved #1 → family warm-editorial-ui\n/);
+  expect(textOf(ok)).toMatch('review_families');
+  expect((await readRef(1)).fm.status).toBe('analysed');
+});
+
+test('save_analysis reports a newly proposed family', async () => {
+  await webFixture();
+  const family = { new: true as const, name: 'Fresh look', idea: 'A new look', traits: ['a'], how_to_apply: ['b'] };
+  const ok = await call('save_analysis', { ref: 'stillpage', analysis: webAnalysis({ family }) });
+  expect(textOf(ok)).toMatch(/^Saved #1 → family fresh-look \(new, proposed\)/);
+});
+
+test('save_analysis with a locked family that has no family file still succeeds', async () => {
+  const ref = await webFixture();
+  ref.fm.family = 'ghost-family';
+  ref.fm.locked_fields = ['family'];
+  await writeRef(ref);
+  const ok = await call('save_analysis', { ref: '1', analysis: webAnalysis() });
+  expect(ok.isError).toBeFalsy();
+  expect(textOf(ok)).toMatch('Saved #1 → family ghost-family (locked; no family file)');
+});
+
+test('update_ref edits and locks fields, and reports validation errors line by line', async () => {
+  await webFixture();
+  await proposeFamily({ name: 'Warm editorial UI', idea: 'x', traits: [], how_to_apply: [] });
+  await call('save_analysis', { ref: '1', analysis: webAnalysis() });
+  const ok = await call('update_ref', { ref: '1', changes: { palette: [{ hex: '#D16D59', role: 'accent', confidence: 'measured' }] } });
+  expect(ok.isError).toBeFalsy();
+  const fm = (await readRef(1)).fm;
+  expect(fm.palette[0].hex).toBe('#D16D59');
+  expect(fm.locked_fields).toContain('palette');
+
+  const bad = await call('update_ref', { ref: '1', changes: { category: 'app', palette: [{ hex: '#d16d59', role: 'accent', confidence: 'measured' }] } });
+  expect(bad.isError).toBe(true);
+  expect(textOf(bad).split('\n').length).toBeGreaterThan(2);
+  expect(textOf(bad)).toMatch(/category/);
+});
+
+test('reanalyse_ref sets a ref back to pending', async () => {
+  await webFixture();
+  await proposeFamily({ name: 'Warm editorial UI', idea: 'x', traits: [], how_to_apply: [] });
+  await call('save_analysis', { ref: '1', analysis: webAnalysis() });
+  expect((await call('reanalyse_ref', { ref: '1' })).isError).toBeFalsy();
+  expect((await readRef(1)).fm.status).toBe('pending');
+  expect((await call('reanalyse_ref', { ref: '99' })).isError).toBe(true);
+});
+
+test('update_family and review_families', async () => {
+  await proposeFamily({ name: 'Solo', idea: 'One only', traits: ['t1'], how_to_apply: [] });
+  await proposeFamily({ name: 'Other', idea: 'Another', traits: ['t2'], how_to_apply: [] });
+  const updated = await call('update_family', { slug: 'solo', idea: 'Still one', traits: ['t1', 't3'] });
+  expect(textOf(updated)).toMatch(/Still one/);
+  expect(textOf(updated)).toMatch(/- t3/);
+  expect((await call('update_family', { slug: 'solo' })).isError).toBe(true);
+  expect((await call('update_family', { slug: 'ghost', idea: 'x' })).isError).toBe(true);
+  const review = textOf(await call('review_families'));
+  expect(review).toMatch(/solo — Solo · proposed · 0 members/);
+  expect(review).toMatch('do not merge without confirmation');
+});
+
+test('merge_families refuses without confirmed_by_user', async () => {
+  await proposeFamily({ name: 'A fam', idea: 'a', traits: [], how_to_apply: [] });
+  await proposeFamily({ name: 'B fam', idea: 'b', traits: [], how_to_apply: [] });
+  const missing = await call('merge_families', { from: 'a-fam', into: 'b-fam' });
+  expect(missing.isError).toBe(true);
+  const no = await call('merge_families', { from: 'a-fam', into: 'b-fam', confirmed_by_user: false });
+  expect(no.isError).toBe(true);
+  expect(textOf(await call('list_families'))).toMatch('a-fam');
+});
+
+test('merge_families and rename_family work when confirmed', async () => {
+  await webFixture();
+  await proposeFamily({ name: 'A fam', idea: 'a', traits: [], how_to_apply: [] });
+  await proposeFamily({ name: 'B fam', idea: 'b', traits: [], how_to_apply: [] });
+  const ref = await readRef(1);
+  await writeRef({ fm: { ...ref.fm, family: 'a-fam' }, dir: ref.dir });
+
+  const renameNo = await call('rename_family', { slug: 'b-fam', new_name: 'Bee' });
+  expect(renameNo.isError).toBe(true);
+  const renamed = await call('rename_family', { slug: 'b-fam', new_name: 'Bee', confirmed_by_user: true });
+  expect(textOf(renamed)).toMatch('bee');
+
+  const merged = await call('merge_families', { from: 'a-fam', into: 'bee', confirmed_by_user: true });
+  expect(merged.isError).toBeFalsy();
+  expect((await readRef(1)).fm.family).toBe('bee');
+  expect((await call('merge_families', { from: 'a-fam', into: 'bee', confirmed_by_user: true })).isError).toBe(true);
+});
+
+test('get_brief renders refs and reports style-guide misuse as a tool error', async () => {
+  await webFixture();
+  expect(textOf(await call('get_brief', { refs: ['1'] }))).toMatch(/Stillpage/);
+  const bad = await call('get_brief', { refs: ['stillpage'], format: 'style-guide' });
+  expect(bad.isError).toBe(true);
+  expect((await call('get_brief', { refs: ['404'] })).isError).toBe(true);
+});
+
+test('photography analysis round-trips through save_analysis', async () => {
+  await makeRef({ category: 'photography', title: 'Winter window', source: link });
+  await proposeFamily({ name: 'Warm film light', idea: 'x', traits: [], how_to_apply: [] });
+  const ok = await call('save_analysis', { ref: 'winter-window', analysis: photoAnalysis() });
+  expect(ok.isError).toBeFalsy();
+  expect(textOf(await call('get_ref', { ref: 'winter-window', include_media: false }))).toMatch(/GrainAmount/);
+});
+
+test('prompt analyse-new-refs exists and names the steps', async () => {
+  const { prompts } = await client.listPrompts();
+  expect(prompts.map(p => p.name)).toContain('analyse-new-refs');
+  const got = await client.getPrompt({ name: 'analyse-new-refs' });
+  const body = (got.messages[0].content as { text: string }).text;
+  for (const tool of ['list_pending', 'get_ref_for_analysis', 'save_analysis', 'update_family', 'review_families']) expect(body).toMatch(tool);
+});

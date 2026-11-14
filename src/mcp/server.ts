@@ -1,0 +1,481 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { AnalysisValidationError, markForReanalysis, saveAnalysis, updateRefBreakdown } from '../core/analysis.ts';
+import type { BreakdownPatch } from '../core/analysis.ts';
+import { renderBrief } from '../core/brief.ts';
+import { CATEGORIES, CATEGORY_LABELS } from '../core/categories.ts';
+import { FamilyNotFoundError, listFamilies, mergeFamilies, readFamily, renameFamily, updateFamily } from '../core/families.ts';
+import { loadGuide } from '../core/guide/loadGuide.ts';
+import { RefNotFoundError, listRefs, readRef, refFiles, renderBody } from '../core/refStore.ts';
+import type { Ref } from '../core/refStore.ts';
+import type { Family } from '../core/schema.ts';
+import { counts, searchRefs } from '../core/searchIndex.ts';
+import type { RefCard } from '../core/searchIndex.ts';
+import { sliceTall, toModelJpeg } from '../capture/media.ts';
+import type { FramesManifest } from '../capture/media.ts';
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.tif', '.tiff']);
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv']);
+const IMAGES_PER_PAGE = 8;
+const GET_REF_IMAGES = 4;
+const PAGE_TEXT_CHARS = 3000;
+
+type Content = CallToolResult['content'];
+type Pic = { label: string; load: () => Promise<Buffer> };
+
+const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] });
+const fail = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }], isError: true });
+
+/** Domain errors become a one-line tool error; nothing here ever surfaces as a protocol error. */
+function guarded<A>(handler: (args: A) => Promise<CallToolResult>): (args: A) => Promise<CallToolResult> {
+  return async args => {
+    try {
+      return await handler(args);
+    } catch (error) {
+      if (error instanceof AnalysisValidationError) return fail(['Not saved. Fix these and try again:', ...error.errors].join('\n'));
+      if (error instanceof RefNotFoundError || error instanceof FamilyNotFoundError) return fail(error.message);
+      const message = error instanceof Error ? error.message : String(error);
+      return fail(message.split('\n')[0] || 'Unexpected error');
+    }
+  };
+}
+
+/** Accepts an id, slug, folder name or (as a last resort) a title. */
+async function findRef(input: string): Promise<Ref> {
+  const wanted = input.trim().replace(/^#/, '');
+  try {
+    return await readRef(wanted);
+  } catch (error) {
+    // A number is an id: never reinterpret a missing id as a title search.
+    if (!(error instanceof RefNotFoundError) || /^\d+$/.test(wanted)) throw error;
+    const [card] = searchRefs({ query: wanted, limit: 1 });
+    if (!card) throw error;
+    return readRef(card.id);
+  }
+}
+
+const cardLine = (c: RefCard): string =>
+  `#${c.id} ${c.slug} — ${c.title} · ${c.category} · ${c.family ?? 'no family'} · ${c.tags.length ? c.tags.join(', ') : 'no tags'}`;
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function filesIn(dir: string): Promise<string[]> {
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    return entries.filter(e => e.isFile() && !e.name.startsWith('.')).map(e => path.join(dir, e.name)).sort();
+  } catch {
+    return [];
+  }
+}
+
+async function existing(files: string[]): Promise<string[]> {
+  const found: string[] = [];
+  for (const file of files) if (await exists(file)) found.push(file);
+  return found;
+}
+
+const hasExt = (set: Set<string>) => (file: string): boolean => set.has(path.extname(file).toLowerCase());
+
+async function readFramesManifest(ref: Ref): Promise<FramesManifest | undefined> {
+  try {
+    return JSON.parse(await fs.readFile(path.join(refFiles(ref).frames, 'frames.json'), 'utf8')) as FramesManifest;
+  } catch {
+    return undefined;
+  }
+}
+
+const fromRefDir = (ref: Ref, file: string): string => path.resolve(ref.dir, file);
+const jpeg = (file: string): Pic['load'] => () => toModelJpeg(file);
+
+async function sourceImages(ref: Ref): Promise<string[]> {
+  return (await filesIn(refFiles(ref).source)).filter(hasExt(IMAGE_EXTENSIONS));
+}
+
+async function sourceVideo(ref: Ref): Promise<string | undefined> {
+  return (await filesIn(refFiles(ref).source)).find(hasExt(VIDEO_EXTENSIONS));
+}
+
+/** Up to four images for `get_ref`: desktop + mobile, else a contact sheet + 2 key frames, else source images. */
+async function keyImages(ref: Ref): Promise<Pic[]> {
+  const { capture } = refFiles(ref);
+  const shots = await existing([path.join(capture, 'desktop.png'), path.join(capture, 'mobile.png')]);
+  if (shots.length) return shots.map(file => ({ label: path.basename(file), load: jpeg(file) }));
+
+  const manifest = await readFramesManifest(ref);
+  if (manifest) {
+    const [sheet] = await existing(manifest.sheets.map(s => fromRefDir(ref, s.file)));
+    const frames = await existing(manifest.sparse.map(f => fromRefDir(ref, f.file)));
+    const keys = frames.length > 2 ? [frames[Math.floor(frames.length / 3)], frames[Math.floor((2 * frames.length) / 3)]] : frames;
+    const pics = [sheet, ...keys].filter((f): f is string => Boolean(f));
+    if (pics.length) return pics.map(file => ({ label: path.basename(file), load: jpeg(file) }));
+  }
+
+  return (await sourceImages(ref)).slice(0, GET_REF_IMAGES).map(file => ({ label: path.basename(file), load: jpeg(file) }));
+}
+
+/** Every image for analysis, in the order the brief fixes. Built once; encoding happens per page. */
+async function analysisImages(ref: Ref): Promise<Pic[]> {
+  const { capture } = refFiles(ref);
+  const pics: Pic[] = [];
+  for (const name of ['desktop.png', 'tablet.png', 'mobile.png']) {
+    const file = path.join(capture, name);
+    if (await exists(file)) pics.push({ label: `capture/${name}`, load: jpeg(file) });
+  }
+  const fullPage = path.join(capture, 'full-page.png');
+  if (await exists(fullPage)) {
+    try {
+      const slices = await sliceTall(fullPage);
+      slices.forEach((buffer, i) => pics.push({ label: `capture/full-page.png slice ${i + 1}/${slices.length}`, load: async () => buffer }));
+    } catch {
+      // An unreadable full-page screenshot is skipped like a missing one.
+    }
+  }
+  const manifest = await readFramesManifest(ref);
+  if (manifest) {
+    for (const sheet of manifest.sheets) {
+      const file = fromRefDir(ref, sheet.file);
+      if (await exists(file)) pics.push({ label: `contact sheet ${path.basename(file)}`, load: jpeg(file) });
+    }
+    for (const frame of manifest.sparse) {
+      const file = fromRefDir(ref, frame.file);
+      if (await exists(file)) pics.push({ label: `frame ${path.basename(file)} at ${frame.t}s`, load: jpeg(file) });
+    }
+  }
+  for (const file of await sourceImages(ref)) pics.push({ label: `source/${path.basename(file)}`, load: jpeg(file) });
+  return pics;
+}
+
+async function renderPics(pics: Pic[]): Promise<{ images: Content; skipped: string[] }> {
+  const images: Content = [];
+  const skipped: string[] = [];
+  for (const pic of pics) {
+    try {
+      images.push({ type: 'image', data: (await pic.load()).toString('base64'), mimeType: 'image/jpeg' });
+    } catch {
+      skipped.push(pic.label);
+    }
+  }
+  return { images, skipped };
+}
+
+async function pathsBlock(ref: Ref): Promise<string> {
+  const { source, capture, frames } = refFiles(ref);
+  const lines = [`Ref folder: ${ref.dir}`, `ref.md: ${path.join(ref.dir, 'ref.md')}`];
+  const group = async (title: string, files: string[]) => {
+    if (files.length) lines.push(`${title}:`, ...files.map(f => `- ${f}`));
+  };
+  await group('Source files', await filesIn(source));
+  await group('Capture files', await filesIn(capture));
+  const frameFiles = await filesIn(frames);
+  if (frameFiles.length) lines.push(`Frames folder (${frameFiles.length} files): ${frames}`);
+  const scroll = path.join(capture, 'scroll.mp4');
+  if (await exists(scroll)) lines.push(`Scroll recording: ${scroll}`);
+  return lines.join('\n');
+}
+
+function sourceSummary(ref: Ref): string {
+  const s = ref.fm.source;
+  return [s.platform, s.url ?? s.file_name, s.author && `by ${s.author}`].filter(Boolean).join(' · ');
+}
+
+function familyMarkdown(family: Family, members: RefCard[]): string {
+  const lines = [`# ${family.name}`, `slug: ${family.slug} · status: ${family.status}`, '', family.idea, ''];
+  lines.push('## Traits', ...family.traits.map(t => `- ${t}`), '');
+  lines.push('## How to apply', ...family.how_to_apply.map(h => `- ${h}`), '');
+  lines.push(`## Members (${members.length})`, ...(members.length ? members.map(cardLine) : ['none']));
+  return lines.join('\n');
+}
+
+const readOnly = { readOnlyHint: true } as const;
+
+const ANALYSE_PROMPT = `Analyse the new refs in the Design Curation library.
+
+1. Call \`list_pending\` to see which refs are ready. If none are ready, say so and stop (mention any that are still capturing or need a sign-in).
+2. For each ready ref:
+   - Call \`get_ref_for_analysis\` with page 1 and keep paging (page 2, 3, ...) until the last page, so you have seen every image.
+   - Write the analysis following the guide on page 1: use values, not mood words, and mark estimates as estimated.
+   - Call \`save_analysis\`. If it returns errors, fix exactly the fields named and save again.
+   - If the ref joined an existing family and changes what that family has in common, call \`update_family\` to revise its traits and how_to_apply.
+3. When every ref is saved, call \`review_families\`.
+4. Report to the user: which refs you analysed, any family changes (new, revised), and merge suggestions. Only suggest merges or renames; \`merge_families\` and \`rename_family\` run only after the user confirms in chat.`;
+
+export function createMcpServer(): McpServer {
+  const server = new McpServer({ name: 'design-curation', version: '0.1.0' });
+
+  server.registerTool('search_refs', {
+    description:
+      "Search the user's design reference library (websites, apps, photography, videography, graphic, motion graphics). Use when the user mentions a design ref, a style family or wants visual direction. Returns compact cards; open one with get_ref.",
+    inputSchema: {
+      query: z.string().optional().describe('Words to find in title, idea, tags, fonts, palette roles and sections'),
+      category: z.enum(CATEGORIES).optional(),
+      family: z.string().optional().describe('Family slug'),
+      tags: z.array(z.string()).optional().describe('Every tag must match'),
+      limit: z.number().int().min(1).max(100).default(20),
+    },
+    annotations: readOnly,
+  }, guarded(async ({ query, category, family, tags, limit }) => {
+    const cards = searchRefs({ query, category, family, tags, limit });
+    return text(cards.length ? cards.map(cardLine).join('\n') : 'No refs match.');
+  }));
+
+  server.registerTool('get_ref', {
+    description:
+      "Open one design ref: its full breakdown, absolute file paths and up to 4 key images. Use before building anything 'in the style of' a ref. `ref` is an id, slug or title. Photography refs include their Lightroom settings; Motion Graphics refs include the original video path.",
+    inputSchema: {
+      ref: z.string().describe('Id, slug or title'),
+      include_media: z.boolean().default(true),
+    },
+    annotations: readOnly,
+  }, guarded(async ({ ref: input, include_media }) => {
+    const ref = await findRef(input);
+    const parts = [renderBody(ref.fm).trim(), '## Files (absolute paths)', await pathsBlock(ref)];
+    if (ref.fm.category === 'photography' && ref.fm.tool_settings?.lightroom) {
+      parts.push('## Lightroom settings (estimated; merge into a style.json base)', '```json', JSON.stringify(ref.fm.tool_settings.lightroom, null, 2), '```');
+    }
+    if (ref.fm.category === 'motion') {
+      const video = await sourceVideo(ref);
+      parts.push(
+        '## Motion Graphics',
+        'Call get_brief with format "style-guide" for this ref in the docs/style_guide.md outline, ready to save into a project and fill in its own brand column.',
+        video ? `Original video: ${video}` : 'Original video: not in source/ (check the Files list).',
+      );
+    }
+    if (!include_media) return text(parts.join('\n\n'));
+    const { images, skipped } = await renderPics(await keyImages(ref));
+    if (skipped.length) parts.push(`Could not read: ${skipped.join(', ')}`);
+    return { content: [{ type: 'text', text: parts.join('\n\n') }, ...images] };
+  }));
+
+  server.registerTool('get_family', {
+    description: 'Read one style family: its idea, shared traits, how to apply it and its member refs. Use when a ref names a family or the user wants a look shared by several refs.',
+    inputSchema: { slug: z.string() },
+    annotations: readOnly,
+  }, guarded(async ({ slug }) => {
+    const family = await readFamily(slug);
+    return text(familyMarkdown(family, searchRefs({ family: slug })));
+  }));
+
+  server.registerTool('get_brief', {
+    description:
+      'Combine one or more refs into a single markdown brief (palette, type, layout, motion, direction, sources). Use for "mix ref 12\'s type with ref 4\'s motion". format "style-guide" renders Motion Graphics refs in the docs/style_guide.md outline for a HyperFrames project.',
+    inputSchema: {
+      refs: z.array(z.string()).min(1).describe('Ids, slugs or titles'),
+      format: z.enum(['brief', 'style-guide']).default('brief'),
+    },
+    annotations: readOnly,
+  }, guarded(async ({ refs, format }) => {
+    const found: Ref[] = [];
+    for (const input of refs) found.push(await findRef(input));
+    return text(renderBrief(found, format));
+  }));
+
+  server.registerTool('list_families', {
+    description: 'List every style family with its idea and member count. Use to see what looks the library already groups together.',
+    annotations: readOnly,
+  }, guarded(async () => {
+    const families = await listFamilies();
+    if (!families.length) return text('No families yet.');
+    return text(families.map(f => `${f.slug} — ${f.name} · ${f.status} · ${f.members.length} members\n  ${f.idea}`).join('\n'));
+  }));
+
+  server.registerTool('list_categories', {
+    description: 'Count refs per category (web, app, photography, videography, graphic, motion). Use to see what the library holds.',
+    annotations: readOnly,
+  }, guarded(async () => {
+    const c = counts();
+    const lines = CATEGORIES.map(key => `${key} (${CATEGORY_LABELS[key]}): ${c.byCategory[key]}`);
+    return text([...lines, `total: ${c.total} · pending analysis: ${c.pending}`].join('\n'));
+  }));
+
+  server.registerTool('list_pending', {
+    description:
+      'List refs waiting for analysis. Use first when the user says "analyse new refs". Refs still capturing, waiting for a sign-in or failed are listed separately with the reason, because they cannot be analysed yet.',
+    annotations: readOnly,
+  }, guarded(async () => {
+    const { refs, errors } = await listRefs();
+    const waiting = refs.filter(r => r.fm.status !== 'analysed');
+    const ready = waiting.filter(r => r.fm.status === 'pending' && r.fm.capture.state === 'done');
+    const blocked = waiting.filter(r => !ready.includes(r));
+    const lines: string[] = [];
+    if (ready.length) {
+      lines.push(`${ready.length} ready to analyse:`, ...ready.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.category} · ${sourceSummary(r)}`));
+    } else {
+      lines.push('No refs are ready to analyse.');
+    }
+    if (blocked.length) {
+      const reason = (r: Ref): string => {
+        const { state, error } = r.fm.capture;
+        if (state === 'queued') return 'waiting to be captured';
+        if (state === 'capturing') return 'capture in progress';
+        if (state === 'signin_needed') return 'sign-in needed (the user uses "Open browser" in the app)';
+        return `capture failed${error ? `: ${error}` : ''}`;
+      };
+      lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.capture.state}: ${reason(r)}`));
+    }
+    if (errors.length) lines.push('', 'Unreadable ref folders (skipped):', ...errors.map(e => `${e.dir}: ${e.message}`));
+    return text(lines.join('\n'));
+  }));
+
+  server.registerTool('get_ref_for_analysis', {
+    description:
+      'Everything needed to analyse one pending ref: the writing guide for its category, source metadata, captured styles and text, the family list, and its images (8 per page). Page 1 carries the guide and metadata; keep calling with the next page until "Page N of N". Use after list_pending.',
+    inputSchema: {
+      ref: z.string().describe('Id, slug or title'),
+      page: z.number().int().min(1).default(1),
+    },
+    annotations: readOnly,
+  }, guarded(async ({ ref: input, page }) => {
+    const ref = await findRef(input);
+    const pics = await analysisImages(ref);
+    const pages = Math.max(1, Math.ceil(pics.length / IMAGES_PER_PAGE));
+    if (page > pages) return fail(`Page ${page} is out of range: #${ref.fm.id} has ${pages} page${pages === 1 ? '' : 's'}.`);
+
+    const parts: string[] = [];
+    if (page === 1) {
+      const { capture } = refFiles(ref);
+      const meta = {
+        id: ref.fm.id, slug: ref.fm.slug, title: ref.fm.title, category: ref.fm.category, status: ref.fm.status,
+        source: ref.fm.source, capture: ref.fm.capture, user_notes: ref.fm.user_notes, locked_fields: ref.fm.locked_fields,
+      };
+      parts.push(await loadGuide(ref.fm.category));
+      parts.push('## Source metadata', '```json', JSON.stringify(meta, null, 2), '```');
+      try {
+        parts.push('## capture/styles.json', '```json', (await fs.readFile(path.join(capture, 'styles.json'), 'utf8')).trim(), '```');
+      } catch { /* no styles for this ref */ }
+      try {
+        const pageText = await fs.readFile(path.join(capture, 'page.md'), 'utf8');
+        const cut = pageText.length > PAGE_TEXT_CHARS;
+        parts.push('## capture/page.md', pageText.slice(0, PAGE_TEXT_CHARS) + (cut ? '\n[truncated at 3000 characters]' : ''));
+      } catch { /* no page text for this ref */ }
+      const families = await listFamilies();
+      parts.push('## Families (assign one by slug, or propose a new one)');
+      parts.push(...(families.length
+        ? families.map(f => `- ${f.slug} (${f.status}, ${f.members.length} members): ${f.idea}\n  traits: ${f.traits.join('; ')}`)
+        : ['none yet: propose a new family']));
+    }
+
+    const slice = pics.slice((page - 1) * IMAGES_PER_PAGE, page * IMAGES_PER_PAGE);
+    const { images, skipped } = await renderPics(slice);
+    const shown = slice.filter(p => !skipped.includes(p.label));
+    parts.push(
+      `## Images on this page (${images.length}, in order)`,
+      ...(shown.length ? shown.map((p, i) => `${i + 1}. ${p.label}`) : ['none: no captured images for this ref']),
+    );
+    if (skipped.length) parts.push(`Could not read: ${skipped.join(', ')}`);
+    parts.push(page < pages ? `Page ${page} of ${pages}. More images remain: call get_ref_for_analysis again with page: ${page + 1}.` : `Page ${page} of ${pages}.`);
+    return { content: [{ type: 'text', text: parts.join('\n\n') }, ...images] };
+  }));
+
+  server.registerTool('save_analysis', {
+    description:
+      'Save the analysis you wrote for a ref (validated against the category template). On errors every bad field is named on its own line: fix and call again. Use after reading the ref with get_ref_for_analysis. Fields the user locked are kept.',
+    inputSchema: {
+      ref: z.string().describe('Id, slug or title'),
+      analysis: z.record(z.string(), z.unknown()).describe('The analysis object, shaped as the guide on page 1 describes'),
+    },
+  }, guarded(async ({ ref: input, analysis }) => {
+    const ref = await findRef(input);
+    const result = await saveAnalysis(ref.fm.id, analysis);
+    if (!result.ok) return fail(['Not saved. Fix these and call save_analysis again:', ...result.errors].join('\n'));
+    const slug = result.ref.fm.family;
+    const locked = result.ref.fm.locked_fields.includes('family');
+    let where = 'no family';
+    if (slug) {
+      const note = result.familyCreated ? ' (new, proposed)' : locked ? (result.family ? ' (locked)' : ' (locked; no family file)') : '';
+      where = `family ${slug}${note}`;
+    }
+    return text(`Saved #${result.ref.fm.id} → ${where}\nNext: if this ref changes what its family has in common, call update_family to revise traits and how_to_apply. After the last ref, call review_families.`);
+  }));
+
+  server.registerTool('update_ref', {
+    description:
+      'Change parts of a ref when the user asks ("in ref 12 the accent is actually #D16D59"). `changes` may hold title, idea, tags, palette, fonts, sections (per-key), direction_web_app, tool_settings, family (slug) or user_notes. Validated; changed fields are locked so re-analysis keeps them. It cannot change category.',
+    inputSchema: {
+      ref: z.string().describe('Id, slug or title'),
+      changes: z.record(z.string(), z.unknown()),
+    },
+  }, guarded(async ({ ref: input, changes }) => {
+    const ref = await findRef(input);
+    const next = await updateRefBreakdown(ref.fm.id, changes as BreakdownPatch);
+    return text(`Updated #${next.fm.id}: ${Object.keys(changes).join(', ')} (locked against re-analysis)`);
+  }));
+
+  server.registerTool('update_family', {
+    description: "Revise a family's idea, shared traits or how-to-apply, for example after new members join and change what the family has in common. Pass only the fields to change.",
+    inputSchema: {
+      slug: z.string(),
+      idea: z.string().optional(),
+      traits: z.array(z.string()).optional(),
+      how_to_apply: z.array(z.string()).optional(),
+    },
+  }, guarded(async ({ slug, idea, traits, how_to_apply }) => {
+    if (idea === undefined && traits === undefined && how_to_apply === undefined) return fail('Nothing to update: pass idea, traits or how_to_apply.');
+    const family = await updateFamily(slug, { idea, traits, how_to_apply });
+    return text(familyMarkdown(family, searchRefs({ family: slug })));
+  }));
+
+  server.registerTool('review_families', {
+    description:
+      'List every family with its traits, member count and status, and flag one-member families. Run at the end of "analyse new refs". Suggest merges to the user; do not merge without confirmation.',
+    annotations: readOnly,
+  }, guarded(async () => {
+    const families = await listFamilies();
+    if (!families.length) return text('No families yet.');
+    const lines = families.map(f => `${f.slug} — ${f.name} · ${f.status} · ${f.members.length} members\n  idea: ${f.idea}\n  traits: ${f.traits.join('; ')}`);
+    const single = families.filter(f => f.members.length === 1).map(f => f.slug);
+    const empty = families.filter(f => f.members.length === 0).map(f => f.slug);
+    lines.push('', `One-member families: ${single.length ? single.join(', ') : 'none'}`);
+    if (empty.length) lines.push(`Families with no members: ${empty.join(', ')}`);
+    lines.push('', 'Suggest merges to the user; do not merge without confirmation.');
+    return text(lines.join('\n'));
+  }));
+
+  server.registerTool('merge_families', {
+    description: 'Merge family `from` into `into`, moving every member ref. Only after the user has confirmed this exact merge in chat; set confirmed_by_user to true.',
+    inputSchema: {
+      from: z.string(),
+      into: z.string(),
+      confirmed_by_user: z.literal(true).describe('Must be true: the user confirmed this merge'),
+    },
+  }, guarded(async ({ from, into }) => {
+    await mergeFamilies(from, into);
+    return text(`Merged family ${from} into ${into}. Its member refs now belong to ${into}.`);
+  }));
+
+  server.registerTool('rename_family', {
+    description: 'Rename a family (its slug changes too, and every member ref follows). Only after the user has confirmed the new name in chat; set confirmed_by_user to true.',
+    inputSchema: {
+      slug: z.string(),
+      new_name: z.string(),
+      confirmed_by_user: z.literal(true).describe('Must be true: the user confirmed this rename'),
+    },
+  }, guarded(async ({ slug, new_name }) => {
+    const family = await renameFamily(slug, new_name);
+    return text(`Renamed ${slug} → "${family.name}" (slug ${family.slug}).`);
+  }));
+
+  server.registerTool('reanalyse_ref', {
+    description: 'Put a ref back in the pending queue so it can be analysed again (the previous analysis is kept in its history). Use when the user wants a ref redone, then run the analysis steps.',
+    inputSchema: { ref: z.string().describe('Id, slug or title') },
+  }, guarded(async ({ ref: input }) => {
+    const ref = await findRef(input);
+    const next = await markForReanalysis(ref.fm.id);
+    return text(`#${next.fm.id} ${next.fm.slug} is pending again.`);
+  }));
+
+  server.registerPrompt('analyse-new-refs', {
+    description: 'Analyse every new ref in the Design Curation library, keep the style families tidy and report back.',
+  }, () => ({ messages: [{ role: 'user', content: { type: 'text', text: ANALYSE_PROMPT } }] }));
+
+  return server;
+}

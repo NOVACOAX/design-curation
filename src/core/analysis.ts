@@ -78,7 +78,7 @@ export function validateAnalysis(
   const parsed = Analysis.safeParse(input);
   const errors = parsed.success ? [] : zodErrors(parsed.error);
   if (isRecord(input)) {
-    errors.push(...sectionErrors(category, input.sections), ...toolSettingsErrors(category, input.tool_settings));
+    errors.push(...sectionErrors(category, input.sections ?? {}), ...toolSettingsErrors(category, input.tool_settings));
   }
   if (!parsed.success || errors.length) return { ok: false, errors };
   return { ok: true, value: parsed.data };
