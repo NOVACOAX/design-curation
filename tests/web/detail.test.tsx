@@ -1,0 +1,378 @@
+import '@testing-library/jest-dom/vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type { Analysis, RefFrontMatter } from '../../src/core/schema.ts';
+import type { FamilyWithMembers } from '../../src/core/families.ts';
+import type { RefDetail } from '../../web/src/api.ts';
+import { FamilyPage } from '../../web/src/pages/FamilyPage.tsx';
+import { QueuePage } from '../../web/src/pages/QueuePage.tsx';
+import { RefDetailPage } from '../../web/src/pages/RefDetailPage.tsx';
+import { SearchPage } from '../../web/src/pages/SearchPage.tsx';
+import { minimalRef, motionRef, photoAnalysis } from '../helpers.ts';
+
+type Handler = (init: RequestInit | undefined, url: URL) => unknown;
+
+/** Replaces `fetch`. Keys are a pathname, optionally prefixed with a method ("POST /api/refs/2/signin"). */
+function mockFetch(routes: Record<string, Handler>) {
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://127.0.0.1:4637');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const handler = routes[`${method} ${url.pathname}`] ?? (method === 'GET' ? routes[url.pathname] : undefined);
+    if (!handler) return json({ error: `No mock for ${method} ${url.pathname}` }, 404);
+    const result = handler(init, url);
+    return result instanceof Response ? result : json(result);
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const calls = (fn: ReturnType<typeof mockFetch>, method: string, path: string) =>
+  fn.mock.calls.filter(([input, init]) =>
+    (init?.method ?? 'GET').toUpperCase() === method && new URL(String(input), 'http://x').pathname === path);
+
+/** An analysed ref's front matter, built from an analysis fixture. */
+function analysed(analysis: Analysis, overrides: Partial<RefFrontMatter> = {}): RefFrontMatter {
+  const { family, title: _title, ...rest } = analysis;
+  return minimalRef({
+    ...rest,
+    status: 'analysed',
+    analysed: '2026-11-13T10:00:00.000Z',
+    capture: { state: 'done', updated: '2026-11-13T09:05:00.000Z' },
+    family: 'slug' in family ? family.slug : undefined,
+    ...overrides,
+  });
+}
+
+const detail = (fm: RefFrontMatter, files: Partial<RefDetail['files']> = {}): RefDetail => ({
+  fm,
+  files: { capture: [], frames: null, source: [], ...files },
+  body: '',
+});
+
+const families: FamilyWithMembers[] = [
+  {
+    slug: 'warm-film-light', name: 'Warm Film Light', idea: 'Low sun, warm grade', traits: ['Side light'],
+    how_to_apply: ['Warm neutrals'], status: 'accepted', created: '2026-11-13T09:00:00.000Z', members: [2, 9],
+  },
+  {
+    slug: 'print-tech-paper', name: 'Print-Tech Paper', idea: 'Paper and halftone', traits: [],
+    how_to_apply: [], status: 'proposed', created: '2026-11-13T09:00:00.000Z', members: [1],
+  },
+];
+
+function renderDetail(id: number) {
+  return render(
+    <MemoryRouter initialEntries={[`/ref/${id}`]}>
+      <Routes>
+        <Route path="/ref/:id" element={<RefDetailPage families={families} />} />
+        <Route path="/photography" element={<p>Photography library</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const photo = analysed(photoAnalysis(), {
+  id: 2,
+  slug: 'winter-window',
+  title: 'Winter Window',
+  category: 'photography',
+  source: { kind: 'upload', platform: 'upload', file_name: 'window.jpg' },
+});
+
+let writeText: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+test('photo ref shows Lightroom table and estimate marks', async () => {
+  mockFetch({ '/api/refs/2': () => detail(photo, { source: ['/media/0002-winter-window/source/window.jpg'] }) });
+  renderDetail(2);
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Winter Window' })).toBeInTheDocument();
+  const row = screen.getByRole('row', { name: /Highlights2012/ });
+  expect(within(row).getByText('-40')).toBeInTheDocument();
+  // Lightroom rows follow the develop panel's order, not the analysis's.
+  const keys = screen.getAllByRole('rowheader').map(cell => cell.textContent);
+  expect(keys).toEqual(['Highlights2012', 'Shadows2012', 'Vibrance', 'GrainAmount']);
+
+  const marks = screen.getAllByText('est.');
+  expect(marks.length).toBeGreaterThanOrEqual(3); // two palette entries and the Lightroom block
+  expect(marks[0]).toHaveAttribute('title', 'Estimated from the image');
+  expect(screen.getByRole('heading', { name: /Lightroom starting point/ })).toHaveTextContent('est.');
+
+  // Palette and the family link, then the photography sections and the direction panel.
+  expect(screen.getByText('#D9A66C')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Warm Film Light — 2 refs/ })).toHaveAttribute('href', '/family/warm-film-light');
+  expect(screen.getByRole('heading', { name: 'Colour grade' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Photoshop notes' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Direction for web / app' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Carry over' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Style guide' })).not.toBeInTheDocument();
+});
+
+test('motion ref offers style guide copy', async () => {
+  const fm = motionRef().fm;
+  const fetchMock = mockFetch({
+    '/api/refs/7': () => detail(fm),
+    '/api/refs/7/brief': (_init, url) => ({ markdown: `# ${url.searchParams.get('format')}` }),
+  });
+  renderDetail(7);
+
+  expect(await screen.findByRole('button', { name: 'Copy brief' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Style guide' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('# style-guide'));
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+  expect(calls(fetchMock, 'GET', '/api/refs/7/brief')).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Copy brief' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('# brief'));
+});
+
+test('signin_needed ref shows sign-in button that POSTs', async () => {
+  const fm = minimalRef({
+    id: 5,
+    title: 'Dusk Rooftop',
+    category: 'photography',
+    source: { kind: 'link', platform: 'instagram', url: 'https://www.instagram.com/p/abc/' },
+    capture: { state: 'signin_needed', updated: '2026-11-13T09:05:00.000Z' },
+  });
+  const fetchMock = mockFetch({
+    '/api/refs/5': () => detail(fm),
+    'POST /api/refs/5/signin': () => json({ ok: true }, 202),
+  });
+  renderDetail(5);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Open browser to sign in' }));
+  expect(await screen.findByText('A browser window opened — sign in, then close it')).toBeInTheDocument();
+  expect(calls(fetchMock, 'POST', '/api/refs/5/signin')).toHaveLength(1);
+  expect(screen.getByText(/from Instagram/)).toBeInTheDocument();
+});
+
+test('pending ref tells you to say analyse new refs', async () => {
+  const fm = minimalRef({ id: 3, capture: { state: 'done', updated: '2026-11-13T09:05:00.000Z' } });
+  mockFetch({ '/api/refs/3': () => detail(fm) });
+  renderDetail(3);
+
+  const message = await screen.findByText(/Awaiting analysis — in Claude Code, say/);
+  expect(within(message).getByText('analyse new refs')).toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Direction for web / app' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Re-analyse' })).not.toBeInTheDocument();
+});
+
+test('editing tags PATCHes the ref', async () => {
+  let current = photo;
+  const fetchMock = mockFetch({
+    '/api/refs/2': () => detail(current),
+    'PATCH /api/refs/2': init => {
+      current = { ...current, ...JSON.parse(String(init?.body)) as Partial<RefFrontMatter> };
+      return { fm: current };
+    },
+  });
+  renderDetail(2);
+
+  const input = await screen.findByRole('textbox', { name: 'Add a tag' });
+  fireEvent.change(input, { target: { value: 'grain' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(1));
+  const [, init] = calls(fetchMock, 'PATCH', '/api/refs/2')[0]!;
+  expect(JSON.parse(String(init?.body))).toEqual({ tags: ['film', 'warm', 'window-light', 'grain'] });
+  expect(await screen.findByRole('button', { name: 'Remove tag grain' })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove tag warm' }));
+  await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(2));
+  expect(JSON.parse(String(calls(fetchMock, 'PATCH', '/api/refs/2')[1]![1]?.body))).toEqual({ tags: ['film', 'window-light', 'grain'] });
+});
+
+test('the edit form PATCHes only the fields that changed', async () => {
+  let current = photo;
+  const fetchMock = mockFetch({
+    '/api/refs/2': () => detail(current),
+    'PATCH /api/refs/2': init => {
+      const patch = JSON.parse(String(init?.body)) as Partial<RefFrontMatter> & { family?: string | null };
+      current = { ...current, ...patch, family: patch.family === null ? undefined : patch.family ?? current.family };
+      return { fm: current };
+    },
+  });
+  renderDetail(2);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+  const form = screen.getByRole('form', { name: 'Edit ref' });
+  fireEvent.change(within(form).getByLabelText('Title'), { target: { value: 'Winter Window, Oslo' } });
+  fireEvent.change(within(form).getByLabelText('Family'), { target: { value: '' } });
+  fireEvent.change(within(form).getByLabelText('Your notes'), { target: { value: 'The grain is the point' } });
+  fireEvent.click(within(form).getByRole('button', { name: 'Save changes' }));
+
+  await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(1));
+  expect(JSON.parse(String(calls(fetchMock, 'PATCH', '/api/refs/2')[0]![1]?.body))).toEqual({
+    title: 'Winter Window, Oslo',
+    family: null,
+    user_notes: 'The grain is the point',
+  });
+  expect(await screen.findByRole('heading', { level: 1, name: 'Winter Window, Oslo' })).toBeInTheDocument();
+  expect(screen.getByText('◇ Unsorted')).toBeInTheDocument();
+  expect(screen.getByText('The grain is the point')).toBeInTheDocument();
+});
+
+test('delete asks "Move to trash?" and goes back to the library', async () => {
+  const fetchMock = mockFetch({
+    '/api/refs/2': () => detail(photo),
+    'DELETE /api/refs/2': () => ({ ok: true }),
+  });
+  renderDetail(2);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  const dialog = screen.getByRole('alertdialog', { name: 'Move to trash?' });
+  expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(calls(fetchMock, 'DELETE', '/api/refs/2')).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }));
+  expect(await screen.findByText('Photography library')).toBeInTheDocument();
+  expect(calls(fetchMock, 'DELETE', '/api/refs/2')).toHaveLength(1);
+});
+
+test('clicking a sparse frame seeks the video', async () => {
+  const fm = motionRef().fm;
+  mockFetch({
+    '/api/refs/7': () => detail(fm, {
+      source: ['/media/0007-pause-film/source/pause.mp4'],
+      frames: {
+        duration: 33, fps: 30, width: 1920, height: 1080, sheets: [],
+        sparse: [{ file: 'frames/sparse_001.jpg', t: 0 }, { file: 'frames/sparse_002.jpg', t: 4.5 }],
+      },
+    }),
+  });
+  const { container } = renderDetail(7);
+
+  const jump = await screen.findByRole('button', { name: 'Jump to 0:04.5' });
+  expect(jump.querySelector('img')).toHaveAttribute('src', '/media/0007-pause-film/frames/sparse_002.jpg');
+  const video = container.querySelector('video')!;
+  expect(video).toHaveAttribute('controls');
+  expect(video).toHaveAttribute('preload', 'metadata');
+  fireEvent.click(jump);
+  expect(video.currentTime).toBe(4.5);
+});
+
+test('web ref switches between captures', async () => {
+  const fm = analysed(photoAnalysis(), { id: 1, category: 'web', tool_settings: undefined });
+  const media = (name: string) => `/media/0001-stillpage/capture/${name}`;
+  const { container } = (() => {
+    mockFetch({ '/api/refs/1': () => detail(fm, { capture: ['desktop.png', 'full-page.png', 'mobile.png', 'scroll.mp4', 'styles.json'].map(media) }) });
+    return renderDetail(1);
+  })();
+
+  const desktop = await screen.findByRole('button', { name: 'Desktop' });
+  expect(desktop).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByRole('button', { name: 'Tablet' })).not.toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: /^(Desktop|Mobile|Full page|Scroll video)$/ }).map(b => b.textContent))
+    .toEqual(['Desktop', 'Mobile', 'Full page', 'Scroll video']);
+  fireEvent.click(screen.getByRole('button', { name: 'Scroll video' }));
+  expect(container.querySelector('video')).toHaveAttribute('src', media('scroll.mp4'));
+  expect(screen.getByText(/Web · example\.com/)).toBeInTheDocument();
+});
+
+test('capture_failed ref shows the error and attaches a dropped file', async () => {
+  const fm = minimalRef({
+    id: 4,
+    status: 'capture_failed',
+    capture: { state: 'failed', error: 'The post was deleted', updated: '2026-11-13T09:05:00.000Z' },
+  });
+  const fetchMock = mockFetch({
+    '/api/refs/4': () => detail(fm),
+    'POST /api/refs/4/attach': () => ({ ok: true }),
+  });
+  renderDetail(4);
+
+  expect(await screen.findByText('The post was deleted')).toBeInTheDocument();
+  const zone = screen.getByText('Drop a screenshot or the file here').closest('.drop-zone')!;
+  const file = new File(['x'], 'shot.png', { type: 'image/png' });
+  fireEvent.drop(zone, { dataTransfer: { files: [file], types: ['Files'] } });
+  expect(await screen.findByText('Attached. Capturing it now.')).toBeInTheDocument();
+  const [, init] = calls(fetchMock, 'POST', '/api/refs/4/attach')[0]!;
+  expect((init?.body as FormData).get('file')).toBeInstanceOf(File);
+});
+
+test('queue groups refs by what they wait on', async () => {
+  const card = (id: number, title: string, status: string, capture_state: string) => ({
+    id, slug: title.toLowerCase(), title, category: 'web', tags: [], status, capture_state, added: '2026-11-13T09:00:00.000Z', hexes: [],
+  });
+  const fetchMock = mockFetch({
+    '/api/refs': () => [
+      card(1, 'Awaiting', 'pending', 'done'),
+      card(2, 'Busy', 'pending', 'capturing'),
+      card(3, 'Walled', 'pending', 'signin_needed'),
+      card(4, 'Broken', 'capture_failed', 'failed'),
+    ],
+    '/api/refs/4': () => detail(minimalRef({ id: 4, status: 'capture_failed', capture: { state: 'failed', error: 'HTTP 404', updated: 'x' } })),
+    'POST /api/refs/3/signin': () => json({ ok: true }, 202),
+  });
+  render(<MemoryRouter><QueuePage /></MemoryRouter>);
+
+  expect(await screen.findByText('analyse new refs')).toBeInTheDocument();
+  const headings = screen.getAllByRole('heading', { level: 2 }).map(h => h.textContent?.replace(/\s*\d+$/, ''));
+  expect(headings).toEqual(['Awaiting analysis', 'Capturing', 'Sign-in needed', 'Capture failed']);
+  expect(await screen.findByText('HTTP 404')).toBeInTheDocument();
+  expect(new URL(String(fetchMock.mock.calls[0]![0]), 'http://x').searchParams.get('status')).toBe('needs_attention');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Open browser to sign in' }));
+  await waitFor(() => expect(calls(fetchMock, 'POST', '/api/refs/3/signin')).toHaveLength(1));
+  expect(screen.getByRole('button', { name: 'Retry capture' })).toBeInTheDocument();
+});
+
+test('a proposed family can be accepted and merged', async () => {
+  const proposed = families[1]!;
+  const fetchMock = mockFetch({
+    '/api/families/print-tech-paper': () => proposed,
+    '/api/refs': () => [],
+    'POST /api/families/print-tech-paper/accept': () => ({ ...proposed, status: 'accepted' }),
+    'POST /api/families/print-tech-paper/merge': () => ({ ok: true }),
+    '/api/families/warm-film-light': () => families[0],
+  });
+  render(
+    <MemoryRouter initialEntries={['/family/print-tech-paper']}>
+      <Routes><Route path="/family/:slug" element={<FamilyPage families={families} />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByRole('heading', { level: 1, name: /Print-Tech Paper/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+  await waitFor(() => expect(calls(fetchMock, 'POST', '/api/families/print-tech-paper/accept')).toHaveLength(1));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Merge into…' }));
+  fireEvent.change(screen.getByLabelText('Merge into'), { target: { value: 'warm-film-light' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+  expect(await screen.findByRole('heading', { level: 1, name: /Warm Film Light/ })).toBeInTheDocument();
+  const [, init] = calls(fetchMock, 'POST', '/api/families/print-tech-paper/merge')[0]!;
+  expect(JSON.parse(String(init?.body))).toEqual({ into: 'warm-film-light' });
+});
+
+test('search sends the query and filters', async () => {
+  const fetchMock = mockFetch({ '/api/refs': () => [] });
+  render(
+    <MemoryRouter initialEntries={['/search?q=grain']}>
+      <Routes><Route path="/search" element={<SearchPage families={families} />} /></Routes>
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText('Nothing matches')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'photography' } });
+  await waitFor(() => {
+    const last = new URL(String(fetchMock.mock.calls.at(-1)![0]), 'http://x').searchParams;
+    expect(last.get('q')).toBe('grain');
+    expect(last.get('category')).toBe('photography');
+  });
+  expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('grain');
+});

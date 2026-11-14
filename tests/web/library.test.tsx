@@ -240,3 +240,77 @@ test('pasting a link outside inputs opens AddRefModal pre-filled', async () => {
   expect(within(dialog).getByLabelText('Link')).toHaveValue('https://youtu.be/abc');
   await waitFor(() => expect(within(dialog).getByLabelText('Category')).toHaveValue('videography'));
 });
+
+/** Stands in for the browser's EventSource so a test can push library events. */
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  static readonly CLOSED = 2;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  listeners = new Map<string, ((message: { data: string }) => void)[]>();
+  url: string;
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(type: string, cb: (message: { data: string }) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), cb]);
+  }
+  close() {
+    this.readyState = FakeEventSource.CLOSED;
+  }
+  push(type: string, data: unknown) {
+    for (const cb of this.listeners.get(type) ?? []) cb({ data: JSON.stringify(data) });
+  }
+}
+
+test('a failed refresh after loading keeps the library and the open import, under a slim bar', async () => {
+  FakeEventSource.instances = [];
+  vi.stubGlobal('EventSource', FakeEventSource);
+  let up = true;
+  mockFetch({
+    '/api/stats': () => { if (!up) throw new TypeError('Failed to fetch'); return stats; },
+    '/api/families': () => families,
+    '/api/refs': () => [{ ...card, id: 1, title: 'Stillpage', category: 'web' }],
+  });
+  render(<App />);
+  expect(await screen.findByText('Stillpage')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: /Add ref/ }));
+  const dialog = screen.getByRole('dialog', { name: 'Add a ref' });
+  fireEvent.change(within(dialog).getByLabelText(/Note/), { target: { value: 'half typed' } });
+
+  up = false;
+  expect(FakeEventSource.instances).toHaveLength(1);
+  act(() => FakeEventSource.instances[0]!.push('ref', { type: 'ref', id: 1 }));
+
+  expect(await screen.findByText('Server unreachable — retrying')).toBeInTheDocument();
+  expect(screen.queryByText("Library server isn't running")).not.toBeInTheDocument();
+  expect(screen.getByText('Stillpage')).toBeInTheDocument();
+  expect(screen.getByRole('dialog', { name: 'Add a ref' })).toBe(dialog);
+  expect(within(dialog).getByLabelText(/Note/)).toHaveValue('half typed');
+
+  up = true;
+  act(() => FakeEventSource.instances[0]!.push('counts', { type: 'counts' }));
+  await waitFor(() => expect(screen.queryByText('Server unreachable — retrying')).not.toBeInTheDocument());
+  expect(within(dialog).getByLabelText(/Note/)).toHaveValue('half typed');
+});
+
+test('AddRefModal ignores Escape and backdrop clicks while saving', async () => {
+  let finish: (response: Response) => void = () => undefined;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+  const props = modalProps();
+  const { container } = render(<AddRefModal {...props} seed={{ files: [new File(['x'], 'shot.png', { type: 'image/png' })] }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
+  expect(await screen.findByRole('button', { name: 'Saving…' })).toBeDisabled();
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.mouseDown(container.querySelector('.modal-backdrop')!);
+  expect(props.onClose).not.toHaveBeenCalled();
+
+  finish(json({ id: 4 }, 201));
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([4]));
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+});

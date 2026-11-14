@@ -98,6 +98,14 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
   const [results, setResults] = useState<Record<string, JobResult>>({});
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+  // Escape and backdrop clicks are easy to hit by accident; ignore them while saving.
+  const busyNow = useRef(false);
+  useEffect(() => {
+    busyNow.current = busy;
+  }, [busy]);
+  const dismiss = () => {
+    if (!busyNow.current) onClose();
+  };
 
   // Results are keyed per file and per link, so editing the list never mixes up which item a result belongs to.
   const fileKeys = useRef({ next: 0, ids: new WeakMap<File, number>() });
@@ -138,7 +146,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLElement>(files.length ? 'select' : 'input[type="url"]')?.focus();
-    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
@@ -259,7 +267,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
   const problems = jobs.filter(job => ['duplicate', 'error'].includes(results[job.key]?.state ?? ''));
 
   return (
-    <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) dismiss(); }}>
       <div
         ref={panel}
         className="modal"

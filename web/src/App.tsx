@@ -7,7 +7,11 @@ import { AddRefModal, readClipboard } from './components/AddRefModal.tsx';
 import type { ImportSeed } from './components/AddRefModal.tsx';
 import { Header } from './components/Header.tsx';
 import { ServerDown } from './components/ServerDown.tsx';
+import { FamilyPage } from './pages/FamilyPage.tsx';
 import { LibraryPage } from './pages/LibraryPage.tsx';
+import { QueuePage } from './pages/QueuePage.tsx';
+import { RefDetailPage } from './pages/RefDetailPage.tsx';
+import { SearchPage } from './pages/SearchPage.tsx';
 
 // --- Imports that arrive from outside React ("Open with", see main.tsx) --------------------
 
@@ -26,6 +30,8 @@ type Library = { counts: Counts; families: FamilyWithMembers[] };
 
 const EVENT_SETTLE_MS = 150;
 const TOAST_MS = 4000;
+/** How often to try again while the server is unreachable after the library had loaded. */
+const RECONNECT_MS = 5000;
 
 const isEditable = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]') !== null;
@@ -50,7 +56,10 @@ function Shell() {
   const running = useRef(false);
   const again = useRef(false);
 
-  /** Reloads counts and families and bumps `version` so pages refetch. Down only if /api/stats fails. */
+  /**
+   * Reloads counts and families and bumps `version` so pages refetch. Down only if /api/stats fails.
+   * Once the library has loaded, a failure keeps it on screen (and any open import) under a slim bar.
+   */
   const refresh = useCallback(async () => {
     if (running.current) {
       again.current = true;
@@ -136,13 +145,20 @@ function Shell() {
     };
   }, [modalOpen, openImport]);
 
+  const lost = down && library !== null;
+  useEffect(() => {
+    if (!lost) return;
+    const timer = setInterval(retry, RECONNECT_MS);
+    return () => clearInterval(timer);
+  }, [lost, retry]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), TOAST_MS);
     return () => clearTimeout(timer);
   }, [toast]);
 
-  if (down) return <ServerDown onRetry={retry} checking={checking} />;
+  if (down && !library) return <ServerDown onRetry={retry} checking={checking} />;
   if (!library) return <div className="app-loading" aria-busy="true" />;
 
   const { counts, families } = library;
@@ -159,6 +175,7 @@ function Shell() {
 
   return (
     <div className="app">
+      {lost && <p className="offline-bar" role="status">Server unreachable — retrying</p>}
       <a className="skip-link" href="#content">Skip to refs</a>
       <Header refs={counts.total} families={families.length} awaiting={counts.pending} onAdd={() => openImport({})} />
       <div id="content" tabIndex={-1}>
@@ -167,10 +184,10 @@ function Shell() {
           {CATEGORIES.map(category => (
             <Route key={category} path={CATEGORY_ROUTES[category]} element={page(category)} />
           ))}
-          <Route path="/ref/:id" element={<NotYet what="The ref page" />} />
-          <Route path="/family/:slug" element={<NotYet what="The family page" />} />
-          <Route path="/queue" element={<NotYet what="The queue" />} />
-          <Route path="/search" element={<NotYet what="Search" />} />
+          <Route path="/ref/:id" element={<RefDetailPage families={families} />} />
+          <Route path="/family/:slug" element={<FamilyPage families={families} />} />
+          <Route path="/queue" element={<QueuePage />} />
+          <Route path="/search" element={<SearchPage families={families} />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </div>
@@ -196,16 +213,6 @@ function Shell() {
         {toast && <p className="toast">{toast}</p>}
       </div>
     </div>
-  );
-}
-
-/** Stand-in for the pages the next build adds (ref detail, family, queue, search). */
-function NotYet({ what }: { what: string }) {
-  return (
-    <main className="notice">
-      <p className="notice__title">{what} isn't built yet</p>
-      <Link to="/" className="link-button">Back to the library</Link>
-    </main>
   );
 }
 

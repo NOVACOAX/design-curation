@@ -4,10 +4,10 @@ import type { Category } from '../../src/core/categories.ts';
 import type { FamilyWithMembers } from '../../src/core/families.ts';
 import type { FramesManifest } from '../../src/capture/media.ts';
 import type { DetectedSource } from '../../src/capture/detect.ts';
-import type { RefFrontMatter } from '../../src/core/schema.ts';
+import type { Family, FontEntry, PaletteEntry, RefFrontMatter } from '../../src/core/schema.ts';
 import type { Counts, RefCard, SearchQuery } from '../../src/core/searchIndex.ts';
 
-export type { Category, Counts, DetectedSource, FamilyWithMembers, RefCard, RefFrontMatter, SearchQuery };
+export type { Category, Counts, DetectedSource, Family, FamilyWithMembers, FontEntry, FramesManifest, PaletteEntry, RefCard, RefFrontMatter, SearchQuery };
 
 export type RefDetail = {
   fm: RefFrontMatter;
@@ -127,11 +127,17 @@ export async function getBrief(id: number, format: 'brief' | 'style-guide' = 'br
 
 export const listFamilies = (): Promise<FamilyWithMembers[]> => request('/api/families');
 export const getFamily = (slug: string): Promise<FamilyWithMembers> => request(familyPath(slug));
-export const acceptFamily = (slug: string): Promise<unknown> => sendJson('POST', familyPath(slug, 'accept'));
-export const renameFamily = (slug: string, name: string): Promise<unknown> => sendJson('POST', familyPath(slug, 'rename'), { name });
+export const acceptFamily = (slug: string): Promise<Family> => sendJson('POST', familyPath(slug, 'accept'));
+export const renameFamily = (slug: string, name: string): Promise<Family> => sendJson('POST', familyPath(slug, 'rename'), { name });
 export const mergeFamilies = (slug: string, into: string): Promise<{ ok: true }> => sendJson('POST', familyPath(slug, 'merge'), { into });
 
 // --- Media --------------------------------------------------------------------
+
+/** A file inside a ref's folder, named relative to it as frames.json does (`frames/sparse_001.jpg`). */
+export function refFileUrl(fm: Pick<RefFrontMatter, 'id' | 'slug'>, file: string): string {
+  const dir = `${String(fm.id).padStart(4, '0')}-${fm.slug}`;
+  return `/media/${[dir, ...file.split('/')].map(encodeURIComponent).join('/')}`;
+}
 
 /** `RefCard.thumb` is relative to the library root (`refs/<dir>/thumb.webp`); /media serves the refs folder. */
 export function thumbUrl(thumb: string): string {
@@ -149,6 +155,56 @@ export type LibraryEvent =
 
 const RECONNECT_MS = 3000;
 
+// One EventSource serves every subscriber: the shell and the open page both listen, and
+// browsers allow only six connections per host over HTTP/1.1.
+const subscribers = new Set<(event: LibraryEvent) => void>();
+let closeStream: (() => void) | null = null;
+
+function openStream(): () => void {
+  let source: EventSource | null = null;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let dropped = false;
+  let stopped = false;
+  const emit = (event: LibraryEvent) => {
+    for (const subscriber of [...subscribers]) subscriber(event);
+  };
+
+  const connect = () => {
+    source = new EventSource('/api/events');
+    source.onopen = () => {
+      if (dropped) emit({ type: 'connection', connected: true });
+      dropped = false;
+    };
+    source.onerror = () => {
+      if (!dropped) emit({ type: 'connection', connected: false });
+      dropped = true;
+      // EventSource retries by itself unless the server refused the stream; then start over.
+      if (source?.readyState === EventSource.CLOSED && !stopped) {
+        source.close();
+        retry = setTimeout(connect, RECONNECT_MS);
+      }
+    };
+    for (const type of ['ref', 'family', 'counts'] as const) {
+      source.addEventListener(type, message => {
+        let id: number | undefined;
+        try {
+          id = (JSON.parse((message as MessageEvent<string>).data) as { id?: number }).id;
+        } catch {
+          // A malformed payload still means "something changed".
+        }
+        emit(type === 'ref' ? { type, id } : { type });
+      });
+    }
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    source?.close();
+  };
+}
+
 /** Subscribes to /api/events while mounted, reconnecting after the server goes away. */
 export function useLibraryEvents(onEvent: (event: LibraryEvent) => void): void {
   const handler = useRef(onEvent);
@@ -158,45 +214,15 @@ export function useLibraryEvents(onEvent: (event: LibraryEvent) => void): void {
 
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
-    let source: EventSource | null = null;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let dropped = false;
-    let stopped = false;
-    const emit = (event: LibraryEvent) => handler.current(event);
-
-    const connect = () => {
-      source = new EventSource('/api/events');
-      source.onopen = () => {
-        if (dropped) emit({ type: 'connection', connected: true });
-        dropped = false;
-      };
-      source.onerror = () => {
-        if (!dropped) emit({ type: 'connection', connected: false });
-        dropped = true;
-        // EventSource retries by itself unless the server refused the stream; then start over.
-        if (source?.readyState === EventSource.CLOSED && !stopped) {
-          source.close();
-          retry = setTimeout(connect, RECONNECT_MS);
-        }
-      };
-      for (const type of ['ref', 'family', 'counts'] as const) {
-        source.addEventListener(type, message => {
-          let id: number | undefined;
-          try {
-            id = (JSON.parse((message as MessageEvent<string>).data) as { id?: number }).id;
-          } catch {
-            // A malformed payload still means "something changed".
-          }
-          emit(type === 'ref' ? { type, id } : { type });
-        });
-      }
-    };
-
-    connect();
+    const subscriber = (event: LibraryEvent) => handler.current(event);
+    subscribers.add(subscriber);
+    closeStream ??= openStream();
     return () => {
-      stopped = true;
-      clearTimeout(retry);
-      source?.close();
+      subscribers.delete(subscriber);
+      if (subscribers.size === 0) {
+        closeStream?.();
+        closeStream = null;
+      }
     };
   }, []);
 }

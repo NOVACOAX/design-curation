@@ -24,9 +24,15 @@ function precacheManifest(): Plugin {
       files = Object.keys(bundle).filter(name => !/\.(map|woff)$/.test(name)).map(name => `/${name}`);
     },
     async writeBundle(options) {
-      const sw = path.join(options.dir ?? path.join(import.meta.dirname, 'dist'), 'sw.js');
+      const dir = options.dir ?? path.join(import.meta.dirname, 'dist');
+      const sw = path.join(dir, 'sw.js');
       const urls = [...new Set([...files, ...SHELL_EXTRAS])].sort();
-      const build = createHash('sha256').update(urls.join('\n')).digest('hex').slice(0, 12);
+      // Bundle names already carry a content hash; the extras keep their names, so hash their bytes.
+      const hash = createHash('sha256').update(urls.join('\n'));
+      for (const url of [...SHELL_EXTRAS].sort()) {
+        hash.update(`\n${url}\n`).update(await readFile(path.join(dir, url)));
+      }
+      const build = hash.digest('hex').slice(0, 12);
       const source = await readFile(sw, 'utf8');
       const out = source
         .replace('/* PRECACHE */ []', JSON.stringify(urls))
