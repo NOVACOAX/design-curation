@@ -1,0 +1,420 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Mock } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Hono } from 'hono';
+import type { CaptureQueue } from '../../src/capture/pipeline.ts';
+import { proposeFamily } from '../../src/core/families.ts';
+import { createRef, readRef, refFiles, writeRef } from '../../src/core/refStore.ts';
+import { closeIndex } from '../../src/core/searchIndex.ts';
+import { createApp } from '../../src/server/app.ts';
+import { EventHub } from '../../src/server/events.ts';
+
+let tmp: string;
+let app: Hono;
+let events: EventHub;
+let queue: { enqueue: ReturnType<typeof vi.fn>; retry: ReturnType<typeof vi.fn>; emit: ReturnType<typeof vi.fn> };
+let openSignIn: Mock<(url: string) => Promise<void>>;
+let webDir: string;
+
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-app-'));
+  process.env.DC_LIBRARY_DIR = path.join(tmp, 'library');
+  webDir = path.join(tmp, 'dist');
+  queue = { enqueue: vi.fn(), retry: vi.fn(), emit: vi.fn() };
+  openSignIn = vi.fn(async (_url: string) => undefined);
+  events = new EventHub();
+  app = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir });
+});
+afterEach(async () => {
+  closeIndex();
+  delete process.env.DC_LIBRARY_DIR;
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+function form(fields: Record<string, string | File>): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) data.append(key, value);
+  return data;
+}
+const post = (url: string, body: FormData) => app.request(url, { method: 'POST', body });
+const postJson = (url: string, body: unknown) =>
+  app.request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const patchJson = (url: string, body: unknown) =>
+  app.request(url, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const png = (name = 'shot.png', content = 'not really a png') => new File([content], name, { type: 'image/png' });
+
+async function linkRef(url = 'https://example.com/') {
+  return createRef({ category: 'web', title: 'Example', source: { kind: 'link', platform: 'website', url } });
+}
+
+describe('POST /api/refs', () => {
+  test('POST url creates a ref and enqueues it', async () => {
+    const res = await post('/api/refs', form({ url: 'https://example.com/page', category: 'web', title: 'Page', note: 'nice grid' }));
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    expect(queue.enqueue).toHaveBeenCalledWith(id);
+    const ref = await readRef(id);
+    expect(ref.fm.source).toMatchObject({ kind: 'link', platform: 'website', url: 'https://example.com/page' });
+    expect(ref.fm.title).toBe('Page');
+    expect(ref.fm.user_notes).toBe('nice grid');
+  });
+
+  test('detects the platform from the url', async () => {
+    const res = await post('/api/refs', form({ url: 'https://www.youtube.com/watch?v=abc', category: 'videography' }));
+    const { id } = (await res.json()) as { id: number };
+    expect((await readRef(id)).fm.source.platform).toBe('youtube');
+  });
+
+  test('duplicate url → 409 with duplicateOf, force=true → 201', async () => {
+    const first = (await (await post('/api/refs', form({ url: 'https://example.com/a', category: 'web' }))).json()) as { id: number };
+    const dup = await post('/api/refs', form({ url: 'https://www.example.com/a/?utm_source=x', category: 'web' }));
+    expect(dup.status).toBe(409);
+    expect(await dup.json()).toEqual({ duplicateOf: first.id });
+    expect(queue.enqueue).toHaveBeenCalledTimes(1);
+
+    const forced = await post('/api/refs', form({ url: 'https://example.com/a', category: 'web', force: 'true' }));
+    expect(forced.status).toBe(201);
+    expect(((await forced.json()) as { id: number }).id).not.toBe(first.id);
+  });
+
+  test('an upload is stored under source/ and enqueued', async () => {
+    const res = await post('/api/refs', form({ file: png('My Shot.PNG'), category: 'photography' }));
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    const ref = await readRef(id);
+    expect(ref.fm.source).toMatchObject({ kind: 'upload', platform: 'upload', file_name: 'My Shot.PNG' });
+    expect(ref.fm.source.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(await fs.readFile(path.join(refFiles(ref).source, 'My Shot.PNG'), 'utf8')).toBe('not really a png');
+    expect(queue.enqueue).toHaveBeenCalledWith(id);
+  });
+
+  test('duplicate upload (same hash) → 409, force=1 → 201', async () => {
+    const first = (await (await post('/api/refs', form({ file: png('a.png'), category: 'graphic' }))).json()) as { id: number };
+    const dup = await post('/api/refs', form({ file: png('renamed.png'), category: 'graphic' }));
+    expect(dup.status).toBe(409);
+    expect(await dup.json()).toEqual({ duplicateOf: first.id });
+    const forced = await post('/api/refs', form({ file: png('renamed.png'), category: 'graphic', force: '1' }));
+    expect(forced.status).toBe(201);
+  });
+
+  test('upload file names are reduced to a safe basename', async () => {
+    const res = await post('/api/refs', form({ file: png('../../.hidden/evil name.png'), category: 'graphic' }));
+    const { id } = (await res.json()) as { id: number };
+    const ref = await readRef(id);
+    expect(ref.fm.source.file_name).toBe('evil name.png');
+    expect(await fs.readdir(refFiles(ref).source)).toEqual(['evil name.png']);
+  });
+
+  test('rejects unknown file types', async () => {
+    const res = await post('/api/refs', form({ file: new File(['MZ'], 'setup.exe'), category: 'graphic' }));
+    expect(res.status).toBe(415);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(tmp, 'library', 'refs')).catch(() => [])).toEqual([]);
+  });
+
+  test.each([
+    ['a non-http url', { url: 'file:///etc/passwd', category: 'web' }],
+    ['an unparseable url', { url: 'not a url', category: 'web' }],
+    ['neither file nor url', { category: 'web' }],
+    ['both file and url', { url: 'https://example.com/', file: png(), category: 'web' }],
+    ['a missing category', { url: 'https://example.com/' }],
+    ['an unknown category', { url: 'https://example.com/', category: 'audio' }],
+    ['only range_start', { url: 'https://youtu.be/x', category: 'videography', range_start: '5' }],
+    ['an inverted range', { url: 'https://youtu.be/x', category: 'videography', range_start: '9', range_end: '3' }],
+    ['a negative range', { url: 'https://youtu.be/x', category: 'videography', range_start: '-1', range_end: '3' }],
+  ])('400 for %s', async (_name, fields) => {
+    const res = await post('/api/refs', form(fields));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBeTruthy();
+    expect(queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  test('a valid range is stored on the source', async () => {
+    const res = await post('/api/refs', form({ url: 'https://youtu.be/x', category: 'videography', range_start: '12.5', range_end: '40' }));
+    const { id } = (await res.json()) as { id: number };
+    expect((await readRef(id)).fm.source.range).toEqual({ start: 12.5, end: 40 });
+  });
+});
+
+describe('refs', () => {
+  test('GET /api/refs filters by category and rejects unknown values', async () => {
+    await linkRef();
+    await createRef({ category: 'app', title: 'Other', source: { kind: 'link', platform: 'website', url: 'https://example.org/' } });
+    const all = (await (await app.request('/api/refs')).json()) as { title: string }[];
+    expect(all).toHaveLength(2);
+    const web = (await (await app.request('/api/refs?category=web')).json()) as { title: string }[];
+    expect(web.map(r => r.title)).toEqual(['Example']);
+    expect((await app.request('/api/refs?category=nope')).status).toBe(400);
+    expect((await app.request('/api/refs?status=nope')).status).toBe(400);
+  });
+
+  test('GET /api/stats returns counts', async () => {
+    await linkRef();
+    const stats = (await (await app.request('/api/stats')).json()) as { total: number; pending: number };
+    expect(stats).toMatchObject({ total: 1, pending: 1 });
+  });
+
+  test('GET /api/detect pre-selects a category', async () => {
+    const res = await app.request('/api/detect?url=' + encodeURIComponent('https://www.whatships.com/videos/x'));
+    expect(await res.json()).toMatchObject({ platform: 'whatships', defaultCategory: 'motion' });
+    expect((await app.request('/api/detect')).status).toBe(400);
+  });
+
+  test('GET /api/refs/:id lists capture, frames and source as /media urls', async () => {
+    const ref = await createRef({ category: 'motion', title: 'Pause film', source: { kind: 'upload', platform: 'upload', file_name: 'a b.mp4' } });
+    const files = refFiles(ref);
+    await fs.writeFile(path.join(files.capture, 'scroll.mp4'), 'x');
+    await fs.writeFile(path.join(files.source, 'a b.mp4'), 'x');
+    await fs.writeFile(path.join(files.source, 'a b.mp4.part'), 'x');
+    await fs.writeFile(path.join(files.source, 'a b.info.json'), '{}');
+    await fs.writeFile(path.join(files.frames, 'frames.json'), JSON.stringify({ duration: 3, fps: 30, width: 10, height: 10, sparse: [], sheets: [] }));
+
+    const res = await app.request(`/api/refs/${ref.fm.id}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { fm: { id: number }; files: { capture: string[]; frames: { duration: number } | null; source: string[] }; body: string };
+    const dirName = path.basename(ref.dir);
+    expect(body.fm.id).toBe(ref.fm.id);
+    expect(body.files.capture).toEqual([`/media/${dirName}/capture/scroll.mp4`]);
+    expect(body.files.source).toEqual([`/media/${dirName}/source/a%20b.mp4`]);
+    expect(body.files.frames?.duration).toBe(3);
+    expect(body.body).toContain('Pause film');
+  });
+
+  test('GET /api/refs/:id has frames null when there is no manifest; unknown id → 404; junk id → 400', async () => {
+    const ref = await linkRef();
+    const body = (await (await app.request(`/api/refs/${ref.fm.id}`)).json()) as { files: { frames: unknown } };
+    expect(body.files.frames).toBeNull();
+    const missing = await app.request('/api/refs/99');
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: string }).error).toContain('99');
+    expect((await app.request('/api/refs/abc')).status).toBe(400);
+  });
+
+  test('PATCH locks edited fields', async () => {
+    const ref = await linkRef();
+    const res = await patchJson(`/api/refs/${ref.fm.id}`, { tags: ['serif', 'warm'], title: 'Renamed' });
+    expect(res.status).toBe(200);
+    const fm = (await readRef(ref.fm.id)).fm;
+    expect(fm.tags).toEqual(['serif', 'warm']);
+    expect(fm.locked_fields).toEqual(expect.arrayContaining(['tags', 'title']));
+  });
+
+  test('PATCH validates its body', async () => {
+    const ref = await linkRef();
+    expect((await patchJson(`/api/refs/${ref.fm.id}`, { category: 'audio' })).status).toBe(400);
+    expect((await patchJson(`/api/refs/${ref.fm.id}`, { status: 'analysed' })).status).toBe(400);
+    expect((await patchJson(`/api/refs/${ref.fm.id}`, {})).status).toBe(400);
+    expect((await patchJson('/api/refs/99', { title: 'x' })).status).toBe(404);
+    const notJson = await app.request(`/api/refs/${ref.fm.id}`, { method: 'PATCH', body: 'nope' });
+    expect(notJson.status).toBe(400);
+  });
+
+  test('DELETE moves the ref to trash', async () => {
+    const ref = await linkRef();
+    const res = await app.request(`/api/refs/${ref.fm.id}`, { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    await expect(fs.stat(ref.dir)).rejects.toThrow();
+    await expect(fs.stat(path.join(tmp, 'library', 'trash', path.basename(ref.dir), 'ref.md'))).resolves.toBeTruthy();
+    expect((await app.request(`/api/refs/${ref.fm.id}`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  test('reanalyse marks the ref pending', async () => {
+    const ref = await linkRef();
+    await writeRef({ fm: { ...ref.fm, status: 'analysed' }, dir: ref.dir });
+    expect((await app.request(`/api/refs/${ref.fm.id}/reanalyse`, { method: 'POST' })).status).toBe(200);
+    expect((await readRef(ref.fm.id)).fm.status).toBe('pending');
+  });
+
+  test('retry asks the queue to retry', async () => {
+    const ref = await linkRef();
+    const res = await app.request(`/api/refs/${ref.fm.id}/retry`, { method: 'POST' });
+    expect(res.status).toBe(202);
+    expect(queue.retry).toHaveBeenCalledWith(ref.fm.id);
+    expect((await app.request('/api/refs/99/retry', { method: 'POST' })).status).toBe(404);
+  });
+
+  test('attach copies the file into source/ and queues the ref again', async () => {
+    const ref = await linkRef();
+    const res = await post(`/api/refs/${ref.fm.id}/attach`, form({ file: png('manual.png') }));
+    expect(res.status).toBe(200);
+    const fresh = await readRef(ref.fm.id);
+    expect(fresh.fm.source.file_name).toBe('manual.png');
+    expect(await fs.readdir(refFiles(fresh).source)).toContain('manual.png');
+    expect(queue.enqueue).toHaveBeenCalledWith(ref.fm.id);
+    expect((await post(`/api/refs/${ref.fm.id}/attach`, form({ file: new File(['x'], 'a.exe') }))).status).toBe(415);
+    expect((await post('/api/refs/99/attach', form({ file: png() }))).status).toBe(404);
+  });
+
+  test('signin answers 202 at once, then retries when the window closes', async () => {
+    const ref = await linkRef('https://www.instagram.com/p/abc/');
+    let close = () => {};
+    openSignIn.mockImplementation(() => new Promise<void>(resolve => { close = resolve; }));
+    const res = await app.request(`/api/refs/${ref.fm.id}/signin`, { method: 'POST' });
+    expect(res.status).toBe(202);
+    expect(openSignIn).toHaveBeenCalledWith('https://www.instagram.com/p/abc/');
+    expect(queue.retry).not.toHaveBeenCalled();
+    close();
+    await vi.waitFor(() => expect(queue.retry).toHaveBeenCalledWith(ref.fm.id));
+  });
+
+  test('signin on an upload without a url → 400', async () => {
+    const ref = await createRef({ category: 'graphic', source: { kind: 'upload', platform: 'upload', file_name: 'a.png' } });
+    expect((await app.request(`/api/refs/${ref.fm.id}/signin`, { method: 'POST' })).status).toBe(400);
+    expect(openSignIn).not.toHaveBeenCalled();
+  });
+
+  test('brief returns markdown; style-guide is for motion only', async () => {
+    const ref = await linkRef();
+    const brief = (await (await app.request(`/api/refs/${ref.fm.id}/brief`)).json()) as { markdown: string };
+    expect(brief.markdown).toContain('Example');
+    expect((await app.request(`/api/refs/${ref.fm.id}/brief?format=style-guide`)).status).toBe(400);
+    expect((await app.request(`/api/refs/${ref.fm.id}/brief?format=other`)).status).toBe(400);
+  });
+});
+
+describe('families', () => {
+  const proposal = (name: string) => proposeFamily({ name, idea: 'An idea', traits: ['a'], how_to_apply: ['b'] });
+
+  test('list, read (with members), accept, rename, merge', async () => {
+    const warm = await proposal('Warm editorial');
+    const cool = await proposal('Cool tech');
+    const ref = await linkRef();
+    await writeRef({ fm: { ...ref.fm, family: warm.slug }, dir: ref.dir });
+
+    const list = (await (await app.request('/api/families')).json()) as { slug: string }[];
+    expect(list.map(f => f.slug).sort()).toEqual([cool.slug, warm.slug].sort());
+
+    const one = (await (await app.request(`/api/families/${warm.slug}`)).json()) as { name: string; members: number[] };
+    expect(one).toMatchObject({ name: 'Warm editorial', members: [ref.fm.id] });
+
+    const accepted = (await (await postJson(`/api/families/${warm.slug}/accept`, {})).json()) as { status: string };
+    expect(accepted.status).toBe('accepted');
+
+    const renamed = await postJson(`/api/families/${warm.slug}/rename`, { name: 'Warm paper' });
+    expect(renamed.status).toBe(200);
+    expect((await readRef(ref.fm.id)).fm.family).toBe('warm-paper');
+
+    const merged = await postJson(`/api/families/${cool.slug}/merge`, { into: 'warm-paper' });
+    expect(merged.status).toBe(200);
+    expect((await app.request(`/api/families/${cool.slug}`)).status).toBe(404);
+  });
+
+  test('unknown family → 404, bad bodies and self-merge → 400', async () => {
+    const warm = await proposal('Warm editorial');
+    expect((await app.request('/api/families/nope')).status).toBe(404);
+    expect((await postJson('/api/families/nope/accept', {})).status).toBe(404);
+    expect((await postJson(`/api/families/${warm.slug}/rename`, {})).status).toBe(400);
+    expect((await postJson(`/api/families/${warm.slug}/merge`, { into: warm.slug })).status).toBe(400);
+    expect((await postJson(`/api/families/${warm.slug}/merge`, { into: 'nope' })).status).toBe(404);
+  });
+});
+
+describe('media', () => {
+  async function refWithFile(name: string, content: string | Buffer) {
+    const ref = await linkRef();
+    await fs.writeFile(path.join(refFiles(ref).capture, name), content);
+    return `/media/${encodeURIComponent(path.basename(ref.dir))}/capture/${encodeURIComponent(name)}`;
+  }
+
+  test('serves a file with its content type', async () => {
+    const url = await refWithFile('desktop.png', 'pixels');
+    const res = await app.request(url);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(await res.text()).toBe('pixels');
+  });
+
+  test('Range request gives 206 with 10 bytes', async () => {
+    const url = await refWithFile('scroll.mp4', Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz'));
+    const res = await app.request(url, { headers: { Range: 'bytes=0-9' } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 0-9/36');
+    expect(res.headers.get('content-length')).toBe('10');
+    expect(res.headers.get('content-type')).toBe('video/mp4');
+    expect(await res.text()).toBe('0123456789');
+  });
+
+  test('open-ended and suffix ranges, and an unsatisfiable one', async () => {
+    const url = await refWithFile('scroll.mp4', Buffer.from('0123456789'));
+    const tail = await app.request(url, { headers: { Range: 'bytes=7-' } });
+    expect(await tail.text()).toBe('789');
+    const suffix = await app.request(url, { headers: { Range: 'bytes=-4' } });
+    expect(suffix.status).toBe(206);
+    expect(await suffix.text()).toBe('6789');
+    const bad = await app.request(url, { headers: { Range: 'bytes=50-60' } });
+    expect(bad.status).toBe(416);
+    expect(bad.headers.get('content-range')).toBe('bytes */10');
+  });
+
+  test('304 when the ETag matches', async () => {
+    const url = await refWithFile('a.png', 'x');
+    const etag = (await app.request(url)).headers.get('etag')!;
+    expect((await app.request(url, { headers: { 'If-None-Match': etag } })).status).toBe(304);
+  });
+
+  test('media route blocks traversal', async () => {
+    await fs.writeFile(path.join(tmp, 'secret.txt'), 'secret');
+    for (const url of ['/media/..%2f..%2fetc/passwd', '/media/%2e%2e%2fsecret.txt', '/media/0001-x/..%5c..%5csecret.txt', '/media/a%00b']) {
+      const res = await app.request(url);
+      expect(res.status, url).toBe(400);
+    }
+  });
+
+  test('a missing file is 404; a malformed escape is 400', async () => {
+    expect((await app.request('/media/0001-x/capture/nope.png')).status).toBe(404);
+    expect((await app.request('/media/%E0%A4%A')).status).toBe(400);
+  });
+
+  test('a symlink out of the library is not followed', async () => {
+    const ref = await linkRef();
+    await fs.writeFile(path.join(tmp, 'secret.txt'), 'secret');
+    await fs.symlink(path.join(tmp, 'secret.txt'), path.join(refFiles(ref).capture, 'link.txt'));
+    expect((await app.request(`/media/${path.basename(ref.dir)}/capture/link.txt`)).status).toBe(404);
+  });
+});
+
+describe('events', () => {
+  test('GET /api/events forwards hub events as SSE and unsubscribes on close', async () => {
+    const unsubscribed = vi.fn();
+    const subscribe = events.subscribe.bind(events);
+    vi.spyOn(events, 'subscribe').mockImplementation(cb => {
+      const off = subscribe(cb);
+      return () => { unsubscribed(); off(); };
+    });
+    const res = await app.request('/api/events');
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let seen = decoder.decode((await reader.read()).value);
+    events.emit({ type: 'ref', id: 3 });
+    while (!seen.includes('data:')) seen += decoder.decode((await reader.read()).value);
+    expect(seen).toContain('event: ref');
+    expect(seen).toContain('data: {"type":"ref","id":3}');
+    await reader.cancel();
+    await vi.waitFor(() => expect(unsubscribed).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('web UI', () => {
+  test('a missing web/dist gives a plain 503 page', async () => {
+    const res = await app.request('/');
+    expect(res.status).toBe(503);
+    expect(await res.text()).toContain('Web UI not built yet — run pnpm run server (it builds the UI first)');
+  });
+
+  test('serves built files and falls back to index.html for app routes', async () => {
+    await fs.mkdir(path.join(webDir, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(webDir, 'index.html'), '<html>app</html>');
+    await fs.writeFile(path.join(webDir, 'assets', 'app.js'), 'console.log(1)');
+    expect(await (await app.request('/')).text()).toBe('<html>app</html>');
+    expect(await (await app.request('/ref/12')).text()).toBe('<html>app</html>');
+    const js = await app.request('/assets/app.js');
+    expect(js.headers.get('content-type')).toContain('text/javascript');
+    expect(js.headers.get('cache-control')).toContain('immutable');
+    expect((await app.request('/assets/missing.js')).status).toBe(404);
+    expect((await app.request('/api/nope')).status).toBe(404);
+  });
+});
