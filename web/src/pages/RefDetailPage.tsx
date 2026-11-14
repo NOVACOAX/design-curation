@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CATEGORY_LABELS, CATEGORY_ROUTES } from '../../../src/core/categories.ts';
 import {
-  ApiError, getBrief, getRef, reanalyseRef, trashRef, updateRef, useLibraryEvents,
+  ApiError, getBrief, getRef, messageFor, reanalyseRef, trashRef, updateRef, useRefetchOnEvents,
 } from '../api.ts';
 import type { FamilyWithMembers, LibraryEvent, RefDetail, RefFrontMatter, RefPatch } from '../api.ts';
 import { AttachDrop, RetryAction, SignInAction } from '../components/CaptureActions.tsx';
@@ -14,7 +14,6 @@ import { SectionsFor } from '../sections/SectionsFor.tsx';
 
 type Props = { families: FamilyWithMembers[] };
 
-const EVENT_SETTLE_MS = 150;
 const FLASH_MS = 2500;
 
 const PLATFORM_LABELS: Record<string, string> = {
@@ -32,9 +31,19 @@ function formatDate(iso: string | undefined): string {
   return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(!sameYear && { year: 'numeric' }) });
 }
 
+/** Only web links become hrefs: ref.md is hand-editable, and a `javascript:` URL would run. */
+function webUrl(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return ['http:', 'https:'].includes(new URL(url).protocol) ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Where the ref came from: the original post if there is one, else the link. */
 export function sourceLink(fm: RefFrontMatter): string | undefined {
-  return fm.source.original_post ?? fm.source.url;
+  return webUrl(fm.source.original_post) ?? webUrl(fm.source.url);
 }
 
 function hostOf(url: string | undefined): string | undefined {
@@ -91,16 +100,12 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
     void load();
   }, [load]);
 
-  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useLibraryEvents(useCallback((event: LibraryEvent) => {
-    const matches = (event.type === 'ref' && (event.id === undefined || event.id === id))
+  useRefetchOnEvents(
+    (event: LibraryEvent) => (event.type === 'ref' && (event.id === undefined || event.id === id))
       || event.type === 'family'
-      || (event.type === 'connection' && event.connected);
-    if (!matches) return;
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => void load(), EVENT_SETTLE_MS);
-  }, [id, load]));
-  useEffect(() => () => clearTimeout(settle.current), []);
+      || (event.type === 'connection' && event.connected),
+    () => void load(),
+  );
 
   useEffect(() => {
     if (!flash) return;
@@ -131,7 +136,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
       const { fm: next } = await updateRef(id, changes);
       setDetail(current => (current ? { ...current, fm: next } : current));
     } catch (error) {
-      setFlash({ text: error instanceof ApiError ? error.message : "Couldn't reach the library server." });
+      setFlash({ text: messageFor(error) });
       throw error;
     }
   };
@@ -141,7 +146,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
     try {
       markdown = await getBrief(id, format);
     } catch (error) {
-      setFlash({ text: error instanceof ApiError ? error.message : "Couldn't reach the library server." });
+      setFlash({ text: messageFor(error) });
       return;
     }
     try {
@@ -158,7 +163,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
       setFlash({ text: 'Marked for re-analysis' });
       void load();
     } catch (error) {
-      setFlash({ text: error instanceof ApiError ? error.message : "Couldn't reach the library server." });
+      setFlash({ text: messageFor(error) });
     }
   };
 
@@ -170,7 +175,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
       navigate(CATEGORY_ROUTES[fm.category]);
     } catch (error) {
       setTrashing(false);
-      setTrashError(error instanceof ApiError ? error.message : "Couldn't reach the library server.");
+      setTrashError(messageFor(error));
     }
   };
 

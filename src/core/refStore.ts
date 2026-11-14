@@ -185,6 +185,7 @@ export async function editRef(id: number, patch: EditablePatch, opts: { lock: bo
   const keys = (Object.keys(patch) as (keyof EditablePatch)[]).filter(key => patch[key] !== undefined);
   const fm = { ...ref.fm, ...Object.fromEntries(keys.map(key => [key, patch[key]])) } as RefFrontMatter;
   if (keys.includes('family') && !patch.family) delete fm.family;
+  if (keys.includes('user_notes') && !patch.user_notes?.trim()) delete fm.user_notes;
   if (opts.lock) fm.locked_fields = [...new Set([...ref.fm.locked_fields, ...keys])];
   const next = { fm, dir: ref.dir };
   await writeRef(next);

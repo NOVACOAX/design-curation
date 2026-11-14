@@ -2,14 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CATEGORIES, CATEGORY_LABELS } from '../../../src/core/categories.ts';
-import { listRefs, useLibraryEvents } from '../api.ts';
+import { listRefs, useRefetchOnEvents } from '../api.ts';
 import type { Category, FamilyWithMembers, RefCard } from '../api.ts';
 import { RefGrid } from '../components/RefGrid.tsx';
 
 type Props = { families: FamilyWithMembers[] };
 
 const TYPING_DELAY_MS = 250;
-const EVENT_SETTLE_MS = 150;
 
 const isCategory = (value: string | null): value is Category =>
   value !== null && (CATEGORIES as readonly string[]).includes(value);
@@ -65,13 +64,10 @@ export function SearchPage({ families }: Props) {
     return () => { current = false; };
   }, [q, category, family, version]);
 
-  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useLibraryEvents(event => {
-    if (event.type !== 'ref' && !(event.type === 'connection' && event.connected)) return;
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => setVersion(v => v + 1), EVENT_SETTLE_MS);
-  });
-  useEffect(() => () => clearTimeout(settle.current), []);
+  useRefetchOnEvents(
+    event => event.type === 'ref' || (event.type === 'connection' && event.connected),
+    () => setVersion(v => v + 1),
+  );
 
   const familyNames = useMemo(() => new Map(families.map(f => [f.slug, f.name])), [families]);
   const sortedFamilies = useMemo(() => [...families].sort((a, b) => a.name.localeCompare(b.name)), [families]);

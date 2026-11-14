@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DragEvent, FormEvent, KeyboardEvent } from 'react';
 import { CATEGORIES, CATEGORY_LABELS } from '../../../src/core/categories.ts';
-import { ApiError, createRef, detectSource } from '../api.ts';
+import { createRef, detectSource, messageFor } from '../api.ts';
 import type { Category } from '../api.ts';
 
 /** What the modal opens with: dropped, pasted or "Open with" files, or a pasted link. */
@@ -202,7 +202,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
       });
       return result.created ? { state: 'saved', id: result.id } : { state: 'duplicate', duplicateOf: result.duplicateOf };
     } catch (err) {
-      return { state: 'error', message: err instanceof ApiError ? err.message : "Couldn't reach the library server." };
+      return { state: 'error', message: messageFor(err) };
     }
   };
 

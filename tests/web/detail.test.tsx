@@ -332,6 +332,41 @@ test('queue groups refs by what they wait on', async () => {
   expect(screen.getByRole('button', { name: 'Retry capture' })).toBeInTheDocument();
 });
 
+test('pasting comma-separated tags adds each one; Enter while composing adds nothing', async () => {
+  let current = photo;
+  const fetchMock = mockFetch({
+    '/api/refs/2': () => detail(current),
+    'PATCH /api/refs/2': init => {
+      current = { ...current, ...JSON.parse(String(init?.body)) as Partial<RefFrontMatter> };
+      return { fm: current };
+    },
+  });
+  renderDetail(2);
+
+  const input = await screen.findByRole('textbox', { name: 'Add a tag' });
+  fireEvent.change(input, { target: { value: 'grain, dusk,film, half' } });
+  await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(1));
+  // "film" is already there; the unfinished last part stays in the field.
+  expect(JSON.parse(String(calls(fetchMock, 'PATCH', '/api/refs/2')[0]![1]?.body)))
+    .toEqual({ tags: ['film', 'warm', 'window-light', 'grain', 'dusk'] });
+  await waitFor(() => expect(input).toHaveValue('half'));
+
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(1);
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(calls(fetchMock, 'PATCH', '/api/refs/2')).toHaveLength(2));
+});
+
+test('a source link that is not http(s) is not made a link', async () => {
+  const unsafe = { ...photo, source: { kind: 'link' as const, platform: 'website' as const, url: 'javascript:alert(1)' } };
+  mockFetch({ '/api/refs/2': () => detail(unsafe as RefFrontMatter) });
+  renderDetail(2);
+
+  expect(await screen.findByRole('heading', { level: 1, name: 'Winter Window' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: /Open source/ })).not.toBeInTheDocument();
+  for (const link of screen.queryAllByRole('link')) expect(link.getAttribute('href')).not.toMatch(/^javascript:/i);
+});
+
 test('a proposed family can be accepted and merged', async () => {
   const proposed = families[1]!;
   const fetchMock = mockFetch({
@@ -354,7 +389,17 @@ test('a proposed family can be accepted and merged', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Merge into…' }));
   fireEvent.change(screen.getByLabelText('Merge into'), { target: { value: 'warm-film-light' } });
   fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+  // Merging removes the family, so it waits for a confirm.
+  const dialog = await screen.findByRole('alertdialog', { name: 'Merge into Warm Film Light?' });
+  expect(within(dialog).getByText(/its 0 refs move to “Warm Film Light”/)).toBeInTheDocument();
+  expect(calls(fetchMock, 'POST', '/api/families/print-tech-paper/merge')).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Merge' }));
   expect(await screen.findByRole('heading', { level: 1, name: /Warm Film Light/ })).toBeInTheDocument();
+  expect(calls(fetchMock, 'POST', '/api/families/print-tech-paper/merge')).toHaveLength(1);
   const [, init] = calls(fetchMock, 'POST', '/api/families/print-tech-paper/merge')[0]!;
   expect(JSON.parse(String(init?.body))).toEqual({ into: 'warm-film-light' });
 });

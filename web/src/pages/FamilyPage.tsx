@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ApiError, acceptFamily, getFamily, listRefs, mergeFamilies, renameFamily, useLibraryEvents } from '../api.ts';
+import {
+  ApiError, acceptFamily, getFamily, listRefs, mergeFamilies, messageFor, renameFamily, useRefetchOnEvents,
+} from '../api.ts';
 import type { FamilyWithMembers, LibraryEvent, RefCard } from '../api.ts';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { RefGrid } from '../components/RefGrid.tsx';
 
 type Props = { families: FamilyWithMembers[] };
-
-const EVENT_SETTLE_MS = 150;
-
-const messageFor = (error: unknown): string =>
-  error instanceof ApiError ? error.message : "Couldn't reach the library server.";
 
 /** `/family/:slug`. Keyed by slug, so a rename or merge that moves the page starts fresh. */
 export function FamilyPage({ families }: Props) {
@@ -44,13 +42,10 @@ function FamilyView({ slug, families }: { slug: string; families: FamilyWithMemb
   }, [load]);
 
   // Family events carry no slug, and any ref can join or leave: refetch on either.
-  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useLibraryEvents(useCallback((event: LibraryEvent) => {
-    if (event.type === 'counts' || (event.type === 'connection' && !event.connected)) return;
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => void load(), EVENT_SETTLE_MS);
-  }, [load]));
-  useEffect(() => () => clearTimeout(settle.current), []);
+  useRefetchOnEvents(
+    (event: LibraryEvent) => event.type !== 'counts' && !(event.type === 'connection' && !event.connected),
+    () => void load(),
+  );
 
   if (problem === 'missing') {
     return (
@@ -91,6 +86,7 @@ function FamilyView({ slug, families }: { slug: string; families: FamilyWithMemb
         {proposed && (
           <ProposedActions
             family={family}
+            memberCount={count}
             others={families.filter(f => f.slug !== family.slug)}
             onAccepted={() => void load()}
             onMoved={to => navigate(`/family/${encodeURIComponent(to)}`, { replace: true })}
@@ -125,6 +121,7 @@ function FamilyView({ slug, families }: { slug: string; families: FamilyWithMemb
 
 type ActionsProps = {
   family: FamilyWithMembers;
+  memberCount: number;
   others: FamilyWithMembers[];
   onAccepted: () => void;
   /** The family now lives at another slug (renamed, or merged away). */
@@ -132,11 +129,12 @@ type ActionsProps = {
 };
 
 /** Accept, Rename and Merge into… for a family that analysis proposed. */
-function ProposedActions({ family, others, onAccepted, onMoved }: ActionsProps) {
+function ProposedActions({ family, memberCount, others, onAccepted, onMoved }: ActionsProps) {
   const ids = useId();
   const [mode, setMode] = useState<'idle' | 'rename' | 'merge'>('idle');
   const [name, setName] = useState(family.name);
   const [into, setInto] = useState('');
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -168,16 +166,22 @@ function ProposedActions({ family, others, onAccepted, onMoved }: ActionsProps) 
     });
   };
 
-  const merge = (event: FormEvent) => {
+  // Merging removes this family for good, so the form only asks; the dialog does it.
+  const askMerge = (event: FormEvent) => {
     event.preventDefault();
     if (!into) return setError('Choose a family to merge into.');
-    void run(async () => {
-      await mergeFamilies(family.slug, into);
-      onMoved(into);
-    });
+    setError(null);
+    setConfirming(true);
   };
 
+  const merge = () => run(async () => {
+    await mergeFamilies(family.slug, into);
+    setConfirming(false);
+    onMoved(into);
+  });
+
   const sorted = [...others].sort((a, b) => a.name.localeCompare(b.name));
+  const target = sorted.find(f => f.slug === into);
 
   return (
     <div className="family-actions">
@@ -201,7 +205,7 @@ function ProposedActions({ family, others, onAccepted, onMoved }: ActionsProps) 
       )}
 
       {mode === 'merge' && (
-        <form className="family-actions__form" onSubmit={merge} noValidate>
+        <form className="family-actions__form" onSubmit={askMerge} noValidate>
           <div className="field">
             <label htmlFor={`${ids}-into`}>Merge into</label>
             <select id={`${ids}-into`} value={into} onChange={e => setInto(e.target.value)}>
@@ -213,7 +217,23 @@ function ProposedActions({ family, others, onAccepted, onMoved }: ActionsProps) 
         </form>
       )}
 
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && !confirming && <p className="form-error" role="alert">{error}</p>}
+
+      {confirming && target && (
+        <ConfirmDialog
+          title={`Merge into ${target.name}?`}
+          confirmLabel="Merge"
+          busy={busy}
+          error={error}
+          onConfirm={() => void merge()}
+          onCancel={() => { setConfirming(false); setError(null); }}
+        >
+          <p>
+            “{family.name}” will be removed and its {memberCount} {memberCount === 1 ? 'ref moves' : 'refs move'} to “{target.name}”.
+            This can't be undone.
+          </p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

@@ -35,6 +35,7 @@
   /* layout */
   --page-max: 1320px;
   --page-pad: clamp(16px, 3vw, 36px);
+  --app-pad-top: 28px;
   --gap: 20px;
   --rule: 1px solid var(--ink);
   --rule-soft: 1px solid var(--line);

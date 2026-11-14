@@ -1,11 +1,8 @@
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { ApiError, attachFile, openSignIn, retryCapture } from '../api.ts';
+import { attachFile, messageFor, openSignIn, retryCapture } from '../api.ts';
 
 const ACCEPT = 'image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.mp4,.mov,.webm';
-
-const messageFor = (error: unknown): string =>
-  error instanceof ApiError ? error.message : "Couldn't reach the library server.";
 
 type ActionProps = {
   id: number;

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CATEGORIES, CATEGORY_LABELS } from '../../../src/core/categories.ts';
-import { ApiError } from '../api.ts';
+import { messageFor } from '../api.ts';
 import type { Category, FamilyWithMembers, RefFrontMatter, RefPatch } from '../api.ts';
 
 type Props = {
@@ -49,7 +49,7 @@ export function RefEditForm({ fm, families, onSave, onCancel }: Props) {
     try {
       await onSave(patch);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't reach the library server.");
+      setError(messageFor(err));
       setBusy(false);
     }
   };

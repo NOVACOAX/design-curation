@@ -162,6 +162,15 @@ test('editRef without lock leaves locked_fields alone', async () => {
   expect(r.fm.locked_fields).toEqual([]);
 });
 
+test('editRef with empty user_notes removes them and keeps them locked', async () => {
+  await stillpage();
+  await editRef(1, { user_notes: 'mine' }, { lock: true });
+  const r = await editRef(1, { user_notes: '' }, { lock: true });
+  expect('user_notes' in r.fm).toBe(false);
+  expect('user_notes' in (await readRef(1)).fm).toBe(false);
+  expect(r.fm.locked_fields).toEqual(['user_notes']);
+});
+
 test('editRef re-reads, so it keeps fields written since the caller last looked', async () => {
   const a = await stillpage();
   await writeRef({ fm: { ...a.fm, idea: 'fresh idea' }, dir: a.dir });

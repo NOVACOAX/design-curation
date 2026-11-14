@@ -115,7 +115,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .app {
   max-width: var(--page-max);
   margin: 0 auto;
-  padding: 28px var(--page-pad) 80px;
+  padding: var(--app-pad-top) var(--page-pad) 80px;
 }
 
 .app-loading { min-height: 100vh; }
@@ -575,7 +575,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   position: sticky;
   top: 0;
   z-index: 45;
-  margin: -28px calc(-1 * var(--page-pad)) 20px;
+  /* Bleeds to the page edge, over .app's padding. */
+  margin: calc(-1 * var(--app-pad-top)) calc(-1 * var(--page-pad)) 20px;
   padding: 7px var(--page-pad);
   background: var(--ink);
   color: var(--paper);
@@ -865,7 +866,7 @@ a.button { text-decoration: none; }
   padding: 10px 14px;
   border-left: 3px solid var(--accent);
   background: var(--card);
-  font-size: var(--text-ui);
+  font-size: var(--text-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -936,7 +937,7 @@ a.button { text-decoration: none; }
 .queue-item__title { font-family: var(--font-serif); font-size: var(--text-title); line-height: 1.1; text-decoration: none; overflow-wrap: anywhere; }
 .queue-item__title:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 .queue-item__meta { margin-top: 2px; color: var(--mute); font-size: var(--text-label); letter-spacing: 0.04em; }
-.queue-item__error { margin-top: 8px; color: var(--accent-text); font-size: var(--text-ui); overflow-wrap: anywhere; }
+.queue-item__error { margin-top: 8px; color: var(--accent-text); font-size: var(--text-body); overflow-wrap: anywhere; }
 .queue-item__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; gap: 10px; }
 .queue-item__actions .attach-drop { width: 260px; }
 

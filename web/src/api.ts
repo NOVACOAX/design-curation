@@ -47,6 +47,10 @@ export class ApiError extends Error {
   }
 }
 
+/** What to tell the user when a call failed: the server's reason, or that it couldn't be reached. */
+export const messageFor = (error: unknown): string =>
+  error instanceof ApiError ? error.message : "Couldn't reach the library server.";
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   const body = await res.json().catch(() => null) as unknown;
@@ -154,6 +158,8 @@ export type LibraryEvent =
   | { type: 'connection'; connected: boolean };
 
 const RECONNECT_MS = 3000;
+/** Events arrive in bursts (one capture writes several times): wait for a quiet moment. */
+const EVENT_SETTLE_MS = 150;
 
 // One EventSource serves every subscriber: the shell and the open page both listen, and
 // browsers allow only six connections per host over HTTP/1.1.
@@ -225,4 +231,22 @@ export function useLibraryEvents(onEvent: (event: LibraryEvent) => void): void {
       }
     };
   }, []);
+}
+
+/**
+ * Calls `refetch` once things settle after any event `matches` accepts, for pages that
+ * show server data. Pending refetches are dropped on unmount.
+ */
+export function useRefetchOnEvents(matches: (event: LibraryEvent) => boolean, refetch: () => void): void {
+  const latest = useRef({ matches, refetch });
+  useEffect(() => {
+    latest.current = { matches, refetch };
+  });
+  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLibraryEvents(event => {
+    if (!latest.current.matches(event)) return;
+    clearTimeout(settle.current);
+    settle.current = setTimeout(() => latest.current.refetch(), EVENT_SETTLE_MS);
+  });
+  useEffect(() => () => clearTimeout(settle.current), []);
 }

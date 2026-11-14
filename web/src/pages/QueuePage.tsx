@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CATEGORY_LABELS } from '../../../src/core/categories.ts';
-import { getRef, listRefs, thumbUrl, useLibraryEvents } from '../api.ts';
+import { getRef, listRefs, thumbUrl, useRefetchOnEvents } from '../api.ts';
 import type { LibraryEvent, RefCard } from '../api.ts';
 import { AttachDrop, RetryAction, SignInAction } from '../components/CaptureActions.tsx';
-
-const EVENT_SETTLE_MS = 150;
 
 type Group = 'signin' | 'failed' | 'capturing' | 'awaiting';
 
@@ -52,13 +50,10 @@ export function QueuePage() {
     void load();
   }, [load]);
 
-  const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useLibraryEvents(useCallback((event: LibraryEvent) => {
-    if (event.type === 'family' || (event.type === 'connection' && !event.connected)) return;
-    clearTimeout(settle.current);
-    settle.current = setTimeout(() => void load(), EVENT_SETTLE_MS);
-  }, [load]));
-  useEffect(() => () => clearTimeout(settle.current), []);
+  useRefetchOnEvents(
+    (event: LibraryEvent) => event.type !== 'family' && !(event.type === 'connection' && !event.connected),
+    () => void load(),
+  );
 
   const grouped = new Map<Group, RefCard[]>();
   for (const card of cards ?? []) {
