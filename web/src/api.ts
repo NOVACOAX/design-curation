@@ -166,6 +166,15 @@ const EVENT_SETTLE_MS = 150;
 const subscribers = new Set<(event: LibraryEvent) => void>();
 let closeStream: (() => void) | null = null;
 
+/**
+ * The installed app's window (display-mode standalone) adds `?app=1`, which keeps a server the
+ * launcher started from stopping. Browser tabs and preview panes leave it off.
+ */
+export function eventsUrl(): string {
+  const standalone = typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches;
+  return standalone ? '/api/events?app=1' : '/api/events';
+}
+
 function openStream(): () => void {
   let source: EventSource | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -176,7 +185,7 @@ function openStream(): () => void {
   };
 
   const connect = () => {
-    source = new EventSource('/api/events');
+    source = new EventSource(eventsUrl());
     source.onopen = () => {
       if (dropped) emit({ type: 'connection', connected: true });
       dropped = false;

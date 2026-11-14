@@ -11,7 +11,8 @@ A private, local library of design references in six categories (Web, App, Photo
 | Command | What it does |
 |---|---|
 | `pnpm install && pnpm run setup` | One-time setup: checks ffmpeg/ffprobe/yt-dlp/sips, installs Playwright Chromium, creates `library/`, builds the app, registers the MCP at user scope |
-| `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637. The user starts it by hand; never add auto-start |
+| `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637. Runs until stopped |
+| `pnpm run install-launcher` | Installs `/Applications/Design Curation.app`, which starts the server on open (with auto-stop) and opens the Chrome app. Hides Chrome's own app from Spotlight. `--remove` undoes it |
 | `pnpm run dev:web` | Vite dev server on 4638, proxying the API to 4637 |
 | `pnpm test` | Unit and web tests (vitest) |
 | `pnpm run test:smoke` | Capture smoke tests against real sites (network, slow) |
@@ -27,9 +28,11 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile the user signs into. No passwords are stored anywhere.
 - Both are git-ignored. Read paths through `paths()` in `src/core/config.ts` at call time, never at import time.
 - The port (4637) is defined once, in `src/core/config.ts`.
+- Launcher: `scripts/launcher.ts` (install), `scripts/launch.ts` (what the app runs). Chrome's PWA app is moved to `~/Library/Application Support/Design Curation/Chrome App.noindex/`; server log in `~/Library/Logs/Design Curation/server.log`.
 
 ## Rules
 
+- The server starts only when the user opens the launcher app or runs `pnpm run server`. No launchd agent, no login item. With `DC_AUTO_STOP=1` (set by the launcher) it stops itself 2 min after the last app window closes, unless a capture or sign-in window is running. Only the installed app window keeps it up (its SSE stream sends `?app=1` in display-mode standalone); browser tabs and preview panes don't.
 - **Analysis is written only through the MCP** (`save_analysis`, `update_ref`). The app never analyses and never calls an Anthropic API.
 - `ref.md` front matter is the source of truth; the body is regenerated from it on every save.
 - Fields in a ref's `locked_fields` (the user's edits) are never overwritten by analysis. `user_notes` are the user's.

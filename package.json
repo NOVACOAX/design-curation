@@ -15,7 +15,8 @@
     "mcp": "node --disable-warning=ExperimentalWarning src/mcp/main.ts",
     "setup": "node scripts/setup.ts",
     "reindex": "node --disable-warning=ExperimentalWarning scripts/reindex.ts",
-    "uninstall-mcp": "node scripts/uninstall-mcp.ts"
+    "uninstall-mcp": "node scripts/uninstall-mcp.ts",
+    "install-launcher": "node --disable-warning=ExperimentalWarning scripts/launcher.ts"
   },
   "dependencies": {
     "@fontsource/instrument-serif": "^5.3.0",

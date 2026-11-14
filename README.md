@@ -23,10 +23,19 @@ Then install the app:
 1. Start the server: `pnpm run server`
 2. Open http://127.0.0.1:4637 in Chrome.
 3. Click **Install** in the address bar. The app gets its own window and Dock icon.
+4. Stop the server (Ctrl-C) and install the launcher:
+
+   ```bash
+   pnpm run install-launcher
+   ```
+
+   This puts **Design Curation** in `/Applications`. Opening it (from Spotlight, Launchpad or Finder) starts the server if it isn't running, then opens the app window. Chrome's own copy of the app is moved out of Spotlight's way, so searching shows only this one. The launcher has no Dock icon of its own; the app window keeps Chrome's.
+
+   Run it again after moving this folder or changing Node versions. `pnpm run install-launcher --remove` takes the launcher away (to the Trash) and puts Chrome's app back.
 
 ## Daily use
 
-1. **Start the server** when you want the app: `pnpm run server`. It never starts by itself. If it isn't running, the app window says so.
+1. **Open Design Curation** from Spotlight. It starts the server if needed. Two minutes after you close the last app window, the server stops itself, unless a capture or a sign-in window is still running. Only the app window counts: a browser tab open on the library doesn't keep the server up. Claude Code's MCP doesn't need the server, so analysis works either way. To keep the server up while you work, run `pnpm run server` in a terminal instead; that one runs until you stop it. The server log is in `~/Library/Logs/Design Curation/server.log`.
 2. **Add refs** with **Add ref** in the header.
 3. **Analyse them.** In any Claude Code session, say **"analyse new refs"**. Claude reads each new ref, writes its breakdown and files it into a style family. The app updates while it works. New families show as *proposed* (◇) until you accept, rename or merge them on the family page.
 4. **Use them.** In any project, ask Claude for a ref by number, name or family. **Copy brief** on a ref's page copies the same markdown brief Claude gets. Motion Graphics refs also have **Style guide**, which is shaped for the HyperFrames `docs/style_guide.md` in `../Motion Graphics`.
@@ -40,7 +49,7 @@ Add ref takes:
 - files dropped onto the window: images (jpg, png, webp, gif, heic) and videos (mp4, mov, webm)
 - a pasted image or link
 - a link typed into the URL field
-- **Open with → Design Curation** from Finder (once the app is installed)
+- **Open with → Design Curation** from Finder (once the app is installed, and while the server is running: open the app first)
 
 You pick the category. It's pre-selected where the source makes it obvious: YouTube is Videography, whatships.com is Motion Graphics, a website is Web. An optional title and note go with the ref; your notes are never overwritten.
 
@@ -87,5 +96,6 @@ The library lives in `library/` in this folder. To keep it somewhere else, such 
 |---|---|
 | `pnpm run reindex` | You edited `ref.md` files by hand and search looks out of date. The server also reindexes when it starts |
 | `pnpm run uninstall-mcp` | Remove the MCP server from Claude Code. Your library is untouched |
+| `pnpm run install-launcher` | Reinstall the launcher app after moving this folder or changing Node. `--remove` uninstalls it |
 | `pnpm test` | Run the tests |
 | `pnpm run test:smoke` | Try real captures (needs the network) |

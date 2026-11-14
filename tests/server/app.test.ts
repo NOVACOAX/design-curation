@@ -450,6 +450,22 @@ describe('events', () => {
     await reader.cancel();
     await vi.waitFor(() => expect(unsubscribed).toHaveBeenCalledTimes(1));
   });
+
+  test('GET /api/events?app=1 counts as an app window while it is open', async () => {
+    const tab = await app.request('/api/events');
+    const tabReader = tab.body!.getReader();
+    await tabReader.read();
+    expect(events.appWindows).toBe(0);
+
+    const res = await app.request('/api/events?app=1');
+    const reader = res.body!.getReader();
+    await reader.read();
+    expect(events.appWindows).toBe(1);
+    await reader.cancel();
+    await tabReader.cancel();
+    await vi.waitFor(() => expect(events.size).toBe(0));
+    expect(events.appWindows).toBe(0);
+  });
 });
 
 describe('web UI', () => {

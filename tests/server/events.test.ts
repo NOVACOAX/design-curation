@@ -77,3 +77,25 @@ test('stopping the watcher ends the events', async () => {
   await new Promise(resolve => setTimeout(resolve, 700));
   expect(seen.events).toEqual([]);
 });
+
+test('EventHub counts its open subscriptions', () => {
+  const hub = new EventHub();
+  expect(hub.size).toBe(0);
+  const off = hub.subscribe(() => {});
+  hub.subscribe(() => {});
+  expect(hub.size).toBe(2);
+  off();
+  expect(hub.size).toBe(1);
+});
+
+test('EventHub counts app windows apart from other pages', () => {
+  const hub = new EventHub();
+  const offTab = hub.subscribe(() => {});
+  const offApp = hub.subscribe(() => {}, { appWindow: true });
+  expect(hub.size).toBe(2);
+  expect(hub.appWindows).toBe(1);
+  offTab();
+  expect(hub.appWindows).toBe(1);
+  offApp();
+  expect(hub.appWindows).toBe(0);
+});

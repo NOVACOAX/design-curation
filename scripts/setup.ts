@@ -118,6 +118,7 @@ async function main(): Promise<void> {
 Done.
   Run: pnpm run server
   Open http://${HOST}:${PORT} in Chrome → Install
+  Then stop the server and run: pnpm run install-launcher
   In Claude Code: "analyse new refs"`);
 }
 

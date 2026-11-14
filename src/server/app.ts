@@ -492,7 +492,7 @@ export function createApp(deps: AppDeps): Hono {
     streamSSE(c, async stream => {
       const unsubscribe = events.subscribe(evt => {
         stream.writeSSE({ event: evt.type, data: JSON.stringify(evt) }).catch(() => undefined);
-      });
+      }, { appWindow: c.req.query('app') === '1' });
       const ping = setInterval(() => {
         stream.write(': ping\n\n').catch(() => undefined);
       }, PING_MS);
