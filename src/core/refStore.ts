@@ -175,12 +175,16 @@ export async function listRefs(): Promise<{ refs: Ref[]; errors: { dir: string; 
   return { refs, errors };
 }
 
-type EditablePatch = Partial<Pick<RefFrontMatter, 'title' | 'category' | 'tags' | 'family' | 'user_notes'>>;
+type EditablePatch = Partial<Pick<RefFrontMatter, 'title' | 'category' | 'tags' | 'user_notes'>> & {
+  /** `null` (or an empty string) moves the ref to Unsorted by removing its family. */
+  family?: string | null;
+};
 
 export async function editRef(id: number, patch: EditablePatch, opts: { lock: boolean }): Promise<Ref> {
   const ref = await readRef(id);
   const keys = (Object.keys(patch) as (keyof EditablePatch)[]).filter(key => patch[key] !== undefined);
   const fm = { ...ref.fm, ...Object.fromEntries(keys.map(key => [key, patch[key]])) } as RefFrontMatter;
+  if (keys.includes('family') && !patch.family) delete fm.family;
   if (opts.lock) fm.locked_fields = [...new Set([...ref.fm.locked_fields, ...keys])];
   const next = { fm, dir: ref.dir };
   await writeRef(next);

@@ -285,10 +285,11 @@ const NOT_BUILT_HTML = `<!doctype html><meta charset="utf-8"><title>Design Curat
 // ---------------------------------------------------------------------------
 
 const PatchBody = z.object({
-  title: z.string().optional(),
+  title: z.string().trim().min(1).optional(),
   category: CategoryEnum.optional(),
-  tags: z.array(z.string()).optional(),
-  family: z.string().optional(),
+  tags: z.array(z.string().trim().min(1)).optional(),
+  // An empty string or null moves the ref to Unsorted.
+  family: z.string().nullable().optional(),
   user_notes: z.string().optional(),
 }).strict();
 
@@ -379,7 +380,15 @@ export function createApp(deps: AppDeps): Hono {
       if (range) source.range = range;
 
       const ref = await createRef({ ...base, source });
-      if (stash) await moveFile(stash.file, path.join(refFiles(ref).source, fileName));
+      if (stash) {
+        try {
+          await moveFile(stash.file, path.join(refFiles(ref).source, fileName));
+        } catch (error) {
+          // Don't leave a ref that can never be captured.
+          await trashRef(ref.fm.id).catch(() => undefined);
+          throw error;
+        }
+      }
       queue.enqueue(ref.fm.id);
       return c.json({ id: ref.fm.id }, 201);
     } finally {
@@ -393,7 +402,12 @@ export function createApp(deps: AppDeps): Hono {
     const id = parseId(c.req.param('id'));
     const patch = await jsonBody(c, PatchBody);
     if (!Object.values(patch).some(v => v !== undefined)) throw badRequest('Nothing to change');
-    const ref = await editRef(id, patch, { lock: true });
+    const family = patch.family?.trim() || null;
+    if (family) await readFamily(family).catch(error => {
+      if (error instanceof FamilyNotFoundError) throw badRequest(`Unknown family "${family}"`);
+      throw error;
+    });
+    const ref = await editRef(id, { ...patch, ...(patch.family !== undefined && { family }) }, { lock: true });
     return c.json({ fm: ref.fm });
   });
 

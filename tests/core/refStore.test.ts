@@ -7,7 +7,7 @@ import {
   readRef, refDirName, refFiles, slugify, trashRef, writeRef,
 } from '../../src/core/refStore.ts';
 import { paths } from '../../src/core/config.ts';
-import { closeIndex } from '../../src/core/searchIndex.ts';
+import { closeIndex, counts, rebuildIndex } from '../../src/core/searchIndex.ts';
 import { minimalRef } from '../helpers.ts';
 
 let tmp: string;
@@ -138,6 +138,20 @@ test('editRef with lock records locked_fields once', async () => {
   expect(r.fm.locked_fields).toEqual(['tags']);
   expect(r.fm.tags).toEqual(['b']);
   expect((await readRef(1)).fm.locked_fields).toEqual(['tags']);
+});
+
+test.each([[null], ['']])('editRef with family %j removes the family, locks it, and leaves no phantom family', async empty => {
+  const a = await stillpage();
+  await writeRef({ fm: { ...a.fm, family: 'warm-editorial-ui' }, dir: a.dir });
+  expect(counts().byFamily).toEqual({ 'warm-editorial-ui': 1 });
+  const r = await editRef(1, { family: empty }, { lock: true });
+  expect('family' in r.fm).toBe(false);
+  expect(r.fm.locked_fields).toContain('family');
+  const stored = await readRef(1);
+  expect('family' in stored.fm).toBe(false);
+  expect(counts().byFamily).toEqual({});
+  await rebuildIndex();
+  expect(counts().byFamily).toEqual({});
 });
 
 test('editRef without lock leaves locked_fields alone', async () => {

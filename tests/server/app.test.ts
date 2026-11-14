@@ -107,6 +107,26 @@ describe('POST /api/refs', () => {
     expect(await fs.readdir(refFiles(ref).source)).toEqual(['evil name.png']);
   });
 
+  test('if the upload cannot be moved into source/, the new ref is trashed and the client gets a 500', async () => {
+    const realRename = fs.rename.bind(fs);
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).includes(`${path.sep}source${path.sep}`)) throw Object.assign(new Error('disk full'), { code: 'EIO' });
+      return realRename(from, to);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await post('/api/refs', form({ file: png('a.png'), category: 'graphic' }));
+      expect(res.status).toBe(500);
+      expect(((await res.json()) as { error: string }).error).toContain('disk full');
+    } finally {
+      rename.mockRestore();
+      error.mockRestore();
+    }
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(await fs.readdir(path.join(tmp, 'library', 'refs'))).toEqual([]);
+    expect(await fs.readdir(path.join(tmp, 'library', 'trash'))).toHaveLength(1);
+  });
+
   test('rejects unknown file types', async () => {
     const res = await post('/api/refs', form({ file: new File(['MZ'], 'setup.exe'), category: 'graphic' }));
     expect(res.status).toBe(415);
@@ -199,6 +219,40 @@ describe('refs', () => {
     const fm = (await readRef(ref.fm.id)).fm;
     expect(fm.tags).toEqual(['serif', 'warm']);
     expect(fm.locked_fields).toEqual(expect.arrayContaining(['tags', 'title']));
+  });
+
+  test('PATCH family "" or null moves the ref to Unsorted and locks the field', async () => {
+    const warm = await proposeFamily({ name: 'Warm editorial', idea: 'i', traits: ['a'], how_to_apply: ['b'] });
+    for (const empty of ['', null]) {
+      const ref = await linkRef(`https://example.com/${String(empty) || 'empty'}`);
+      expect((await patchJson(`/api/refs/${ref.fm.id}`, { family: warm.slug })).status).toBe(200);
+      expect((await readRef(ref.fm.id)).fm.family).toBe(warm.slug);
+      const res = await patchJson(`/api/refs/${ref.fm.id}`, { family: empty });
+      expect(res.status).toBe(200);
+      const fm = (await readRef(ref.fm.id)).fm;
+      expect('family' in fm).toBe(false);
+      expect(fm.locked_fields).toContain('family');
+    }
+    const stats = (await (await app.request('/api/stats')).json()) as { byFamily: Record<string, number> };
+    expect(stats.byFamily).toEqual({});
+  });
+
+  test('PATCH with a family that has no file → 400', async () => {
+    const ref = await linkRef();
+    const res = await patchJson(`/api/refs/${ref.fm.id}`, { family: 'no-such-family' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Unknown family "no-such-family"' });
+    expect('family' in (await readRef(ref.fm.id)).fm).toBe(false);
+  });
+
+  test('PATCH rejects an empty title or empty tags', async () => {
+    const ref = await linkRef();
+    expect((await patchJson(`/api/refs/${ref.fm.id}`, { title: '   ' })).status).toBe(400);
+    expect((await patchJson(`/api/refs/${ref.fm.id}`, { tags: ['ok', ' '] })).status).toBe(400);
+    expect((await readRef(ref.fm.id)).fm.title).toBe('Example');
+    await patchJson(`/api/refs/${ref.fm.id}`, { title: '  Trimmed  ', tags: [' a '] });
+    const fm = (await readRef(ref.fm.id)).fm;
+    expect([fm.title, fm.tags]).toEqual(['Trimmed', ['a']]);
   });
 
   test('PATCH validates its body', async () => {
