@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CAPTURE_TIMEOUTS } from '../core/config.ts';
-import { listRefs, readRef, refFiles, writeRef } from '../core/refStore.ts';
+import { listRefs, readRef, refFiles, renameRef, writeRef } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
 import type { CaptureState } from '../core/schema.ts';
 import { ProfileBusyError, signInEvents } from './browser.ts';
@@ -197,6 +197,23 @@ function fillTitle(fm: Ref['fm'], title: string | undefined): void {
   if (text && untitled && !fm.locked_fields.includes('title')) fm.title = text;
 }
 
+/** A ref imported without a title has a placeholder slug (`untitled`, `untitled-2`…). */
+const PLACEHOLDER_SLUG = /^untitled(-\d+)?$/;
+
+/**
+ * Once capture has found a title for an Untitled ref, its slug and folder follow it, so the ref can be
+ * found by name. The capture itself has succeeded either way, so a failed move is only logged.
+ */
+async function slugFromTitle(ref: Ref, hooks: CaptureHooks): Promise<void> {
+  if (!PLACEHOLDER_SLUG.test(ref.fm.slug) || ref.fm.title === 'Untitled') return;
+  try {
+    const moved = await renameRef(ref.fm.id, ref.fm.title);
+    if (moved.dir !== ref.dir) hooks.onChange?.(ref.fm.id);
+  } catch (error) {
+    console.warn(`Ref ${ref.fm.id} keeps the slug "${ref.fm.slug}": ${errorMessage(error)}`);
+  }
+}
+
 /**
  * Captures one ref and leaves its `capture.state` at exactly one of `done`, `signin_needed` or `failed`
  * (a failed ref also becomes `capture_failed`). The single exception is a sign-in window holding the
@@ -222,11 +239,12 @@ export async function runCapture(id: number, hooks: CaptureHooks = {}): Promise<
       await writeState(id, hooks, () => undefined, 'signin_needed');
       return;
     }
-    await writeState(id, hooks, fm => {
+    const done = await writeState(id, hooks, fm => {
       fillTitle(fm, outcome.title);
       if (outcome.author && !fm.source.author) fm.source.author = outcome.author;
       if (fm.status === 'capture_failed') fm.status = 'pending';
     }, 'done');
+    await slugFromTitle(done, hooks);
   } catch (error) {
     if (error instanceof ProfileBusyError) {
       // Told before anything else is awaited, so a sign-in window closing in the meantime cannot be missed.

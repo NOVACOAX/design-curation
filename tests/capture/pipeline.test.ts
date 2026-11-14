@@ -158,7 +158,28 @@ describe('link strategies (mocked)', () => {
     const saved = await readRef(ref.fm.id);
     expect(saved.fm.title).toBe('Stillpage — quiet pages');
     expect(saved.fm.capture.state).toBe('done');
-    expect(await exists(path.join(ref.dir, 'thumb.webp'))).toBe(true);
+    // The folder follows the captured title, captures and all.
+    expect(saved.fm.slug).toBe('stillpage-quiet-pages');
+    expect(path.basename(saved.dir)).toBe('0001-stillpage-quiet-pages');
+    expect(await exists(ref.dir)).toBe(false);
+    expect(await exists(path.join(saved.dir, 'thumb.webp'))).toBe(true);
+    expect(await exists(path.join(saved.dir, 'capture', 'desktop.png'))).toBe(true);
+    expect(searchRefs({}).find(card => card.id === saved.fm.id)?.slug).toBe('stillpage-quiet-pages');
+  });
+
+  test('two untitled links with the same page title get different slugs', async () => {
+    mock.captureWebsite.mockImplementation(async (_url: string, refDir: string) => {
+      await fs.mkdir(path.join(refDir, 'capture'), { recursive: true });
+      await fs.copyFile(png, path.join(refDir, 'capture', 'desktop.png'));
+      await fs.writeFile(path.join(refDir, 'capture', 'page.md'), '# Example Domain\n');
+      return { signinNeeded: false };
+    });
+    const first = await linkRef('https://a.test/');
+    const second = await linkRef('https://b.test/');
+    await runCapture(first.fm.id);
+    await runCapture(second.fm.id);
+    expect((await readRef(first.fm.id)).fm.slug).toBe('example-domain');
+    expect((await readRef(second.fm.id)).fm.slug).toBe('example-domain-2');
   });
 
   test('Untitled is replaced by the captured title, but a set or locked title is kept', async () => {
@@ -173,6 +194,7 @@ describe('link strategies (mocked)', () => {
     const named = await linkRef('https://a.test/', 'web', 'My own name');
     await runCapture(named.fm.id);
     expect((await readRef(named.fm.id)).fm.title).toBe('My own name');
+    expect((await readRef(named.fm.id)).fm.slug).toBe('my-own-name');
 
     const locked = await linkRef('https://b.test/');
     const lockedRef = await readRef(locked.fm.id);
@@ -180,6 +202,7 @@ describe('link strategies (mocked)', () => {
     await writeRef(lockedRef);
     await runCapture(locked.fm.id);
     expect((await readRef(locked.fm.id)).fm.title).toBe('Untitled');
+    expect((await readRef(locked.fm.id)).dir).toBe(locked.dir);
 
     const plain = await linkRef('https://c.test/');
     await runCapture(plain.fm.id);
@@ -217,10 +240,11 @@ describe('link strategies (mocked)', () => {
     expect(saved.fm.title).toBe('A launch film');
     expect(saved.fm.source.author).toBe('Studio Q');
     expect(saved.fm.capture.state).toBe('done');
-    const manifest = JSON.parse(await fs.readFile(path.join(ref.dir, 'frames', 'frames.json'), 'utf8'));
+    expect(path.basename(saved.dir)).toBe('0001-a-launch-film');
+    const manifest = JSON.parse(await fs.readFile(path.join(saved.dir, 'frames', 'frames.json'), 'utf8'));
     expect(manifest.dense_range).toEqual({ start: 1, end: 2 });
     expect(manifest.duration).toBeGreaterThan(2.5); // sparse frames still cover the whole 3 s video
-    expect(await exists(path.join(ref.dir, 'thumb.webp'))).toBe(true);
+    expect(await exists(path.join(saved.dir, 'thumb.webp'))).toBe(true);
   }, 30_000);
 
   test('whatships: the video file is framed and its title fills Untitled', async () => {
@@ -236,8 +260,9 @@ describe('link strategies (mocked)', () => {
     await runCapture(ref.fm.id);
     const saved = await readRef(ref.fm.id);
     expect(saved.fm.title).toBe('Figma — 3D Transforms');
+    expect(saved.fm.slug).toBe('figma-3d-transforms');
     expect(saved.fm.capture.state).toBe('done');
-    const manifest = JSON.parse(await fs.readFile(path.join(ref.dir, 'frames', 'frames.json'), 'utf8'));
+    const manifest = JSON.parse(await fs.readFile(path.join(saved.dir, 'frames', 'frames.json'), 'utf8'));
     expect(manifest.dense.length).toBeGreaterThan(0);
   }, 30_000);
 

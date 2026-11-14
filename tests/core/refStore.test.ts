@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   RefNotFoundError, createRef, editRef, findDuplicate, listRefs, normalizeUrl,
-  readRef, refDirName, refFiles, slugify, trashRef, writeRef,
+  readRef, refDirName, refFiles, renameRef, slugify, trashRef, writeRef,
 } from '../../src/core/refStore.ts';
 import { paths } from '../../src/core/config.ts';
-import { closeIndex, counts, rebuildIndex } from '../../src/core/searchIndex.ts';
+import { closeIndex, counts, rebuildIndex, searchRefs } from '../../src/core/searchIndex.ts';
 import { minimalRef } from '../helpers.ts';
 
 let tmp: string;
@@ -35,6 +35,42 @@ test('slugify lowercases, strips accents, hyphenates and caps at 48 chars', () =
   const long = slugify('a'.repeat(40) + ' ' + 'b'.repeat(40));
   expect(long.length).toBeLessThanOrEqual(48);
   expect(long.endsWith('-')).toBe(false);
+});
+
+test('createRef gives a repeated title its own slug, so slug lookups stay exact', async () => {
+  await stillpage();
+  const second = await stillpage();
+  const untitled = [
+    await createRef({ category: 'web', source: { kind: 'link', platform: 'website', url: 'https://a.test' } }),
+    await createRef({ category: 'web', source: { kind: 'link', platform: 'website', url: 'https://b.test' } }),
+  ];
+  expect(second.fm.slug).toBe('stillpage-2');
+  expect(path.basename(second.dir)).toBe('0002-stillpage-2');
+  expect(untitled.map(r => r.fm.slug)).toEqual(['untitled', 'untitled-2']);
+  expect((await readRef('stillpage-2')).fm.id).toBe(2);
+  expect((await readRef('stillpage')).fm.id).toBe(1);
+});
+
+test('renameRef moves the folder and its files to a slug made from the new name', async () => {
+  const a = await createRef({ category: 'web', source: { kind: 'link', platform: 'website', url: 'https://a.test' } });
+  await fs.writeFile(refFiles(a).thumb, 'thumb');
+  await stillpage();
+
+  const moved = await renameRef(a.fm.id, 'Stillpage');
+
+  expect(moved.fm.slug).toBe('stillpage-2');
+  expect(path.basename(moved.dir)).toBe('0001-stillpage-2');
+  await expect(fs.access(a.dir)).rejects.toThrow();
+  expect(await fs.readFile(refFiles(moved).thumb, 'utf8')).toBe('thumb');
+  expect((await readRef('stillpage-2')).fm.id).toBe(1);
+  expect(searchRefs({}).find(card => card.id === 1)?.slug).toBe('stillpage-2');
+});
+
+test('renameRef leaves a ref alone when the slug would not change', async () => {
+  const a = await stillpage();
+  const same = await renameRef(a.fm.id, 'Stillpage');
+  expect(same.dir).toBe(a.dir);
+  expect(same.fm.slug).toBe('stillpage');
 });
 
 test('createRef assigns sequential padded folders', async () => {

@@ -40,6 +40,18 @@ export function slugify(title: string): string {
     .replace(/-+$/g, '');
 }
 
+/** `base`, or `base-2`, `base-3`… when another ref's folder already uses it, so a slug names one ref. */
+function uniqueSlug(base: string, folderNames: string[], ownId?: number): string {
+  const taken = new Set(folderNames.flatMap(name => {
+    const m = DIR_PATTERN.exec(name);
+    return m && Number(m[1]) !== ownId ? [m[2]!] : [];
+  }));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (taken.has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
+
 export function refFiles(ref: Ref): { source: string; capture: string; frames: string; thumb: string } {
   return {
     source: path.join(ref.dir, 'source'),
@@ -64,8 +76,14 @@ async function readRefDir(dir: string): Promise<Ref> {
   return { fm: parseRefFile(text).fm, dir };
 }
 
-/** Writes are serialised in-process so two imports can't pick the same id. */
+/** Creates and renames are serialised in-process so two of them can't pick the same id or slug. */
 let createQueue: Promise<unknown> = Promise.resolve();
+
+function serialised<T>(job: () => Promise<T>): Promise<T> {
+  const run = createQueue.then(job);
+  createQueue = run.catch(() => undefined);
+  return run;
+}
 
 export function createRef(input: {
   category: Category;
@@ -73,9 +91,25 @@ export function createRef(input: {
   user_notes?: string;
   source: Source;
 }): Promise<Ref> {
-  const run = createQueue.then(() => createRefNow(input));
-  createQueue = run.catch(() => undefined);
-  return run;
+  return serialised(() => createRefNow(input));
+}
+
+/**
+ * Gives a ref the slug made from `name`, moving its folder (and every capture in it) to match.
+ * Used when capture finds a title for a ref imported as Untitled.
+ */
+export function renameRef(id: number, name: string): Promise<Ref> {
+  return serialised(async () => {
+    const ref = await readRef(id);
+    const { refs } = paths();
+    const slug = uniqueSlug(slugify(name) || 'untitled', await dirNames(refs), id);
+    const dir = path.join(refs, refDirName(id, slug));
+    if (slug === ref.fm.slug && dir === ref.dir) return ref;
+    if (dir !== ref.dir) await fs.rename(ref.dir, dir);
+    const next: Ref = { fm: { ...ref.fm, slug }, dir };
+    await writeRef(next);
+    return next;
+  });
 }
 
 async function createRefNow(input: {
@@ -85,11 +119,12 @@ async function createRefNow(input: {
   source: Source;
 }): Promise<Ref> {
   const p = paths();
-  const used = [...(await dirNames(p.refs)), ...(await dirNames(p.trash))]
+  const live = await dirNames(p.refs);
+  const used = [...live, ...(await dirNames(p.trash))]
     .map(name => Number(DIR_PATTERN.exec(name)?.[1] ?? 0));
   const id = Math.max(0, ...used) + 1;
   const title = input.title?.trim() || 'Untitled';
-  const slug = slugify(title) || 'untitled';
+  const slug = uniqueSlug(slugify(title) || 'untitled', live);
   const now = new Date().toISOString();
   const fm: RefFrontMatter = {
     id,
