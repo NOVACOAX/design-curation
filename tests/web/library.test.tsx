@@ -1,0 +1,242 @@
+import '@testing-library/jest-dom/vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import type { RefCard as Card } from '../../src/core/searchIndex.ts';
+import App from '../../web/src/App.tsx';
+import { RefCard } from '../../web/src/components/RefCard.tsx';
+import { AddRefModal } from '../../web/src/components/AddRefModal.tsx';
+
+type Handler = (init: RequestInit | undefined, url: URL) => unknown;
+
+/**
+ * Replaces `fetch`. Keys are a pathname, optionally prefixed with a method ("POST /api/refs").
+ * A handler returns a Response, or a value sent as 200 JSON; a handler that throws makes fetch reject.
+ */
+function mockFetch(routes: Record<string, Handler>) {
+  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'http://127.0.0.1:4637');
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const handler = routes[`${method} ${url.pathname}`] ?? (method === 'GET' ? routes[url.pathname] : undefined);
+    if (!handler) return json({ error: `No mock for ${method} ${url.pathname}` }, 404);
+    const result = handler(init, url);
+    return result instanceof Response ? result : json(result);
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const card: Card = {
+  id: 3,
+  slug: 'figma-3d',
+  title: 'Figma 3D',
+  category: 'motion',
+  tags: [],
+  status: 'analysed',
+  capture_state: 'done',
+  thumb: 'refs/0003-figma-3d/thumb.webp',
+  added: '2026-11-13T09:00:00.000Z',
+  hexes: [],
+};
+
+const stats = {
+  total: 2,
+  byCategory: { web: 1, app: 0, photography: 1, videography: 0, graphic: 0, motion: 0 },
+  byFamily: { 'print-tech-paper': 1 },
+  pending: 1,
+  needsAttention: 1,
+};
+
+const families = [
+  {
+    slug: 'print-tech-paper', name: 'Print-Tech Paper', idea: 'x', traits: [], how_to_apply: [],
+    status: 'proposed', created: '2026-11-13T09:00:00.000Z', members: [1],
+  },
+];
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+test('App shows server-down state when /api/stats fails', async () => {
+  mockFetch({ '/api/stats': () => { throw new TypeError('Failed to fetch'); } });
+  render(<App />);
+  expect(await screen.findByText("Library server isn't running")).toBeInTheDocument();
+  expect(screen.getByText('pnpm run server')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+});
+
+test('server-down state retries and recovers', async () => {
+  let up = false;
+  mockFetch({
+    '/api/stats': () => { if (!up) throw new TypeError('Failed to fetch'); return stats; },
+    '/api/families': () => families,
+    '/api/refs': () => [],
+  });
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+  await screen.findByText('Checking again every 5 seconds');
+  up = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('navigation', { name: 'Categories' })).toBeInTheDocument();
+  expect(screen.queryByText("Library server isn't running")).not.toBeInTheDocument();
+});
+
+test('App renders the library: counts, tabs, family chips and cards', async () => {
+  mockFetch({
+    '/api/stats': () => stats,
+    '/api/families': () => families,
+    '/api/refs': () => [
+      { ...card, id: 1, title: 'Stillpage', category: 'web', family: 'print-tech-paper', tags: ['halftone'] },
+      { ...card, id: 2, title: 'Dusk Rooftop', category: 'photography', status: 'pending', tags: [] },
+    ],
+  });
+  render(<App />);
+  expect(await screen.findByText('Stillpage')).toBeInTheDocument();
+  expect(screen.getByText('2 refs · 1 family')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /1 awaiting analysis/ })).toHaveAttribute('href', '/queue');
+  const tabs = screen.getByRole('navigation', { name: 'Categories' });
+  expect(within(tabs).getByRole('link', { name: /Photography\s*1/ })).toHaveAttribute('href', '/photography');
+  expect(within(tabs).getByRole('link', { name: /Motion Graphics\s*0/ })).toBeInTheDocument();
+  const chips = screen.getByRole('group', { name: 'Families' });
+  expect(within(chips).getByRole('button', { name: /Print-Tech Paper.*proposed/ })).toBeInTheDocument();
+  expect(within(chips).getByRole('button', { name: /Unsorted\s*1/ })).toBeInTheDocument();
+
+  fireEvent.click(within(chips).getByRole('button', { name: /Unsorted/ }));
+  expect(screen.queryByText('Stillpage')).not.toBeInTheDocument();
+  expect(screen.getByText('Dusk Rooftop')).toBeInTheDocument();
+  expect(screen.getByText('01 / 1')).toBeInTheDocument();
+});
+
+test('the awaiting link is hidden when nothing is pending', async () => {
+  mockFetch({ '/api/stats': () => ({ ...stats, pending: 0 }), '/api/families': () => [], '/api/refs': () => [] });
+  render(<App />);
+  expect(await screen.findByText('2 refs · 0 families')).toBeInTheDocument();
+  expect(screen.queryByText(/awaiting analysis/)).not.toBeInTheDocument();
+});
+
+test('RefCard shows 3 tags then +N and the awaiting badge', () => {
+  render(
+    <MemoryRouter>
+      <RefCard card={{ ...card, tags: ['a', 'b', 'c', 'd', 'e'], status: 'pending', capture_state: 'done' }} index={1} total={79} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('+2')).toBeInTheDocument();
+  expect(screen.getByText('AWAITING ANALYSIS')).toBeInTheDocument();
+  expect(screen.getByText('01 / 79')).toBeInTheDocument();
+  expect(screen.getByText('motion · a')).toBeInTheDocument();
+  expect(screen.getByText('◇ Unsorted')).toBeInTheDocument();
+  expect(screen.getByRole('link')).toHaveAttribute('href', '/ref/3');
+  expect(document.querySelector('img')).toHaveAttribute('src', '/media/0003-figma-3d/thumb.webp');
+});
+
+test.each([
+  [{ status: 'pending', capture_state: 'capturing' }, 'CAPTURING…'],
+  [{ status: 'pending', capture_state: 'queued' }, 'CAPTURING…'],
+  [{ status: 'pending', capture_state: 'signin_needed' }, 'SIGN-IN NEEDED'],
+  [{ status: 'capture_failed', capture_state: 'failed' }, 'CAPTURE FAILED'],
+] as const)('RefCard badge for %o', (state, badge) => {
+  render(<MemoryRouter><RefCard card={{ ...card, ...state }} index={2} total={3} /></MemoryRouter>);
+  expect(screen.getByText(badge)).toBeInTheDocument();
+});
+
+test('RefCard shows the family name and no badge once analysed', () => {
+  render(
+    <MemoryRouter>
+      <RefCard card={{ ...card, family: 'print-tech-paper', tags: ['grain'] }} familyName="Print-Tech Paper" index={12} total={79} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('◆ Print-Tech Paper')).toBeInTheDocument();
+  expect(screen.getByText('12 / 79')).toBeInTheDocument();
+  expect(screen.queryByText(/AWAITING|CAPTURING|FAILED|SIGN-IN/)).not.toBeInTheDocument();
+});
+
+const modalProps = () => ({ onClose: vi.fn(), onCreated: vi.fn(), onOpenExisting: vi.fn() });
+
+test('AddRefModal pre-selects Motion Graphics for whatships links', async () => {
+  const fetch = mockFetch({
+    '/api/detect': () => ({ platform: 'whatships', defaultCategory: 'motion', strategy: 'whatships' }),
+  });
+  render(<AddRefModal {...modalProps()} />);
+  fireEvent.change(screen.getByLabelText('Link'), { target: { value: 'https://whatships.com/videos/figma-3d-transforms/' } });
+  await waitFor(() => expect(screen.getByLabelText('Category')).toHaveValue('motion'));
+  const detectUrl = new URL(String(fetch.mock.calls[0]![0]), 'http://x');
+  expect(detectUrl.searchParams.get('url')).toBe('https://whatships.com/videos/figma-3d-transforms/');
+});
+
+test('AddRefModal shows duplicate choice on 409', async () => {
+  const posts: FormData[] = [];
+  mockFetch({
+    '/api/detect': () => ({ platform: 'website', defaultCategory: 'web', strategy: 'website' }),
+    'POST /api/refs': init => {
+      const body = init!.body as FormData;
+      posts.push(body);
+      return body.get('force') === '1' ? json({ id: 9 }, 201) : json({ duplicateOf: 7 }, 409);
+    },
+  });
+  const props = modalProps();
+  render(<AddRefModal {...props} />);
+  fireEvent.change(screen.getByLabelText('Link'), { target: { value: 'https://example.com/?utm_source=x' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
+  expect(await screen.findByText('Already in your library')).toBeInTheDocument();
+  expect(posts[0]!.get('url')).toBe('https://example.com/?utm_source=x');
+  expect(posts[0]!.get('category')).toBe('web');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Open it' }));
+  expect(props.onOpenExisting).toHaveBeenCalledWith(7);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add anyway' }));
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([9]));
+  expect(posts[1]!.get('force')).toBe('1');
+});
+
+test('AddRefModal pre-fills the category from the file type', async () => {
+  mockFetch({});
+  const { unmount } = render(
+    <AddRefModal {...modalProps()} seed={{ files: [new File(['x'], 'shot.png', { type: 'image/png' })] }} />,
+  );
+  expect(screen.getByLabelText('Category')).toHaveValue('photography');
+  expect(screen.getByText('shot.png')).toBeInTheDocument();
+  unmount();
+  render(<AddRefModal {...modalProps()} seed={{ files: [new File(['x'], 'clip.mov', { type: '' })] }} />);
+  expect(screen.getByLabelText('Category')).toHaveValue('videography');
+});
+
+test('AddRefModal sends file, title, note and category', async () => {
+  let sent: FormData | undefined;
+  mockFetch({ 'POST /api/refs': init => { sent = init!.body as FormData; return json({ id: 4 }, 201); } });
+  const props = modalProps();
+  render(<AddRefModal {...props} seed={{ files: [new File(['x'], 'shot.png', { type: 'image/png' })] }} />);
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'graphic' } });
+  fireEvent.change(screen.getByLabelText(/Title/), { target: { value: 'Poster' } });
+  fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'the grid' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([4]));
+  expect(sent!.get('category')).toBe('graphic');
+  expect(sent!.get('title')).toBe('Poster');
+  expect(sent!.get('note')).toBe('the grid');
+  expect((sent!.get('file') as File).name).toBe('shot.png');
+  expect(sent!.has('range_start')).toBe(false);
+});
+
+test('pasting a link outside inputs opens AddRefModal pre-filled', async () => {
+  mockFetch({
+    '/api/stats': () => stats,
+    '/api/families': () => [],
+    '/api/refs': () => [],
+    '/api/detect': () => ({ platform: 'youtube', defaultCategory: 'videography', strategy: 'video' }),
+  });
+  render(<App />);
+  await screen.findByText('2 refs · 0 families');
+  const paste = new Event('paste', { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  paste.clipboardData = { files: [], items: [], getData: (t: string) => (t === 'text/plain' ? ' https://youtu.be/abc ' : '') };
+  act(() => { document.body.dispatchEvent(paste); });
+  const dialog = await screen.findByRole('dialog', { name: 'Add a ref' });
+  expect(within(dialog).getByLabelText('Link')).toHaveValue('https://youtu.be/abc');
+  await waitFor(() => expect(within(dialog).getByLabelText('Category')).toHaveValue('videography'));
+});

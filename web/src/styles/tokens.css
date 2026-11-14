@@ -1,0 +1,42 @@
+/* Paper Archive design tokens. The only place colours, fonts and the type scale are defined. */
+
+:root {
+  /* colours */
+  --paper: #F3EEE6;
+  --card: #FAF7F1;
+  --ink: #1B1712;
+  --mute: #6f665a;
+  --line: #cfc6b8;
+  --chip: #ECE5D9;
+  --accent: #C2512E;
+  /* --accent is 4.0:1 on paper: fine for rules, marks and large serif text.
+     Small accent text (counts, family labels) uses this darker step for 4.5:1 on paper, card and chip. */
+  --accent-text: #AD4524;
+  /* Accent text on an ink ground (active chip counts, the command prompt): 6:1. */
+  --accent-on-ink: #DE7D5E;
+  /* Text on an accent fill (alert badges, hovered ink buttons): 4.7:1. */
+  --on-accent: #FFFFFF;
+  --backdrop: rgb(27 23 18 / 0.5);
+
+  /* fonts */
+  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  /* type scale: UI text never below 11px, body text never below 14px */
+  --text-label: 11px;
+  --text-ui: 12px;
+  --text-body: 14px;
+  --text-title: 26px;
+  --text-heading: 34px;
+  --text-wordmark: 44px;
+  --tracking-label: 0.08em;
+  --tracking-tab: 0.1em;
+
+  /* layout */
+  --page-max: 1320px;
+  --page-pad: clamp(16px, 3vw, 36px);
+  --gap: 20px;
+  --rule: 1px solid var(--ink);
+  --rule-soft: 1px solid var(--line);
+  --focus: 2px solid var(--accent);
+}
