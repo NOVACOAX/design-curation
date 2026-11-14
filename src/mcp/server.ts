@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { AnalysisValidationError, markForReanalysis, saveAnalysis, updateRefBreakdown } from '../core/analysis.ts';
 import type { BreakdownPatch } from '../core/analysis.ts';
@@ -22,6 +23,8 @@ const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv']);
 const IMAGES_PER_PAGE = 8;
 const GET_REF_IMAGES = 4;
 const PAGE_TEXT_CHARS = 3000;
+const FULL_PAGE_SLICE_HEIGHT = 1600;
+const FULL_PAGE_MAX_SLICES = 4;
 
 type Content = CallToolResult['content'];
 type Pic = { label: string; load: () => Promise<Buffer> };
@@ -36,23 +39,28 @@ function guarded<A>(handler: (args: A) => Promise<CallToolResult>): (args: A) =>
       return await handler(args);
     } catch (error) {
       if (error instanceof AnalysisValidationError) return fail(['Not saved. Fix these and try again:', ...error.errors].join('\n'));
-      if (error instanceof RefNotFoundError || error instanceof FamilyNotFoundError) return fail(error.message);
+      if (error instanceof RefNotFoundError) return fail(`No ref matches "${error.idOrSlug}"`);
+      if (error instanceof FamilyNotFoundError) return fail(error.message);
       const message = error instanceof Error ? error.message : String(error);
       return fail(message.split('\n')[0] || 'Unexpected error');
     }
   };
 }
 
-/** Accepts an id, slug, folder name or (as a last resort) a title. */
-async function findRef(input: string): Promise<Ref> {
+/**
+ * Resolves a ref by id, numeric string, slug or folder name. Read-only tools may also pass
+ * `allowTitleSearch` to fall back to a fuzzy title search; tools that write must not, because
+ * a typo'd slug could otherwise land on a different ref.
+ */
+async function findRef(input: string, opts: { allowTitleSearch?: boolean } = {}): Promise<Ref> {
   const wanted = input.trim().replace(/^#/, '');
   try {
     return await readRef(wanted);
   } catch (error) {
-    // A number is an id: never reinterpret a missing id as a title search.
-    if (!(error instanceof RefNotFoundError) || /^\d+$/.test(wanted)) throw error;
-    const [card] = searchRefs({ query: wanted, limit: 1 });
-    if (!card) throw error;
+    if (!(error instanceof RefNotFoundError)) throw error;
+    const searchable = opts.allowTitleSearch && !/^\d+$/.test(wanted) && /[\p{L}\p{N}]/u.test(wanted);
+    const [card] = searchable ? searchRefs({ query: wanted, limit: 1 }) : [];
+    if (!card) throw new RefNotFoundError(wanted);
     return readRef(card.id);
   }
 }
@@ -134,8 +142,16 @@ async function analysisImages(ref: Ref): Promise<Pic[]> {
   const fullPage = path.join(capture, 'full-page.png');
   if (await exists(fullPage)) {
     try {
-      const slices = await sliceTall(fullPage);
-      slices.forEach((buffer, i) => pics.push({ label: `capture/full-page.png slice ${i + 1}/${slices.length}`, load: async () => buffer }));
+      // Count from the image height; the slices themselves are only encoded when a page needs them.
+      const { height = 0 } = await sharp(fullPage).metadata();
+      const count = Math.min(FULL_PAGE_MAX_SLICES, Math.ceil(height / FULL_PAGE_SLICE_HEIGHT));
+      let slices: Promise<Buffer[]> | undefined;
+      for (let i = 0; i < count; i++) {
+        pics.push({
+          label: `capture/full-page.png slice ${i + 1}/${count}`,
+          load: async () => (await (slices ??= sliceTall(fullPage, FULL_PAGE_SLICE_HEIGHT, FULL_PAGE_MAX_SLICES)))[i],
+        });
+      }
     } catch {
       // An unreadable full-page screenshot is skipped like a missing one.
     }
@@ -237,7 +253,7 @@ export function createMcpServer(): McpServer {
     },
     annotations: readOnly,
   }, guarded(async ({ ref: input, include_media }) => {
-    const ref = await findRef(input);
+    const ref = await findRef(input, { allowTitleSearch: true });
     const parts = [renderBody(ref.fm).trim(), '## Files (absolute paths)', await pathsBlock(ref)];
     if (ref.fm.category === 'photography' && ref.fm.tool_settings?.lightroom) {
       parts.push('## Lightroom settings (estimated; merge into a style.json base)', '```json', JSON.stringify(ref.fm.tool_settings.lightroom, null, 2), '```');
@@ -275,7 +291,7 @@ export function createMcpServer(): McpServer {
     annotations: readOnly,
   }, guarded(async ({ refs, format }) => {
     const found: Ref[] = [];
-    for (const input of refs) found.push(await findRef(input));
+    for (const input of refs) found.push(await findRef(input, { allowTitleSearch: true }));
     return text(renderBrief(found, format));
   }));
 
@@ -335,7 +351,7 @@ export function createMcpServer(): McpServer {
     },
     annotations: readOnly,
   }, guarded(async ({ ref: input, page }) => {
-    const ref = await findRef(input);
+    const ref = await findRef(input, { allowTitleSearch: true });
     const pics = await analysisImages(ref);
     const pages = Math.max(1, Math.ceil(pics.length / IMAGES_PER_PAGE));
     if (page > pages) return fail(`Page ${page} is out of range: #${ref.fm.id} has ${pages} page${pages === 1 ? '' : 's'}.`);

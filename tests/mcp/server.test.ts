@@ -112,6 +112,24 @@ test('get_ref finds a ref by id or title, honours include_media, and reports a m
   expect(textOf(miss).split('\n')).toHaveLength(1);
 });
 
+test('mutating tools never fall back to a fuzzy title search', async () => {
+  await webFixture();
+  const before = await fs.readFile(path.join((await readRef(1)).dir, 'ref.md'), 'utf8');
+  const save = await call('save_analysis', { ref: 'stillpage-2', analysis: webAnalysis() });
+  expect(save.isError).toBe(true);
+  expect(textOf(save)).toMatch('No ref matches "stillpage-2"');
+  expect((await call('update_ref', { ref: '', changes: { tags: ['x'] } })).isError).toBe(true);
+  expect((await call('update_ref', { ref: 'still', changes: { tags: ['x'] } })).isError).toBe(true);
+  expect((await call('reanalyse_ref', { ref: '---' })).isError).toBe(true);
+  expect(await fs.readFile(path.join((await readRef(1)).dir, 'ref.md'), 'utf8')).toBe(before);
+});
+
+test('read-only title search needs letters or digits in the input', async () => {
+  await webFixture();
+  for (const ref of ['---', '!!', '']) expect((await call('get_ref', { ref })).isError).toBe(true);
+  expect((await call('get_ref_for_analysis', { ref: '---' })).isError).toBe(true);
+});
+
 test('get_ref falls back to a title search when the words are not a slug', async () => {
   await webFixture();
   const r = await call('get_ref', { ref: 'still', include_media: false });
