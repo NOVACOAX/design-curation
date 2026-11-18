@@ -195,7 +195,21 @@ async function firstInstall(env: ServerEnv): Promise<string> {
   const remoteCompose = `${env.remoteDir}/docker-compose.yml`;
   await onServer(env, `umask 077 && cat > ${shQuote(remoteCompose)}`, { input: filled });
 
-  // CasaOS imports a compose file uploaded from the browser, so a filled copy sits here until then.
+  console.log('\n→ Installing the app in CasaOS');
+  const installed = await askServer(env, `casaos-cli app-management install -f ${shQuote(remoteCompose)}`)
+    .then(() => true, error => {
+      console.warn(`  casaos-cli couldn't install it (${(error as Error).message}).`);
+      return false;
+    });
+  if (!installed) await manualImport(env, filled, remoteCompose);
+  return token;
+}
+
+/** CasaOS's own Import: it uploads a compose file from the browser, so a filled copy sits here until then. */
+async function manualImport(env: ServerEnv, filled: string, remoteCompose: string): Promise<void> {
+  if (!process.stdin.isTTY) {
+    throw new Error(`Install it by hand: run pnpm run deploy in a terminal, or import ${remoteCompose} in CasaOS (App Store → Custom Install → Import).`);
+  }
   const local = path.join(REPO_ROOT, 'deploy', 'docker-compose.filled.yml');
   await fs.writeFile(local, filled, { mode: 0o600 });
   try {
@@ -210,7 +224,6 @@ async function firstInstall(env: ServerEnv): Promise<string> {
   } finally {
     await fs.rm(local, { force: true });
   }
-  return token;
 }
 
 async function update(env: ServerEnv, info: ContainerInspect): Promise<void> {
@@ -263,12 +276,19 @@ async function main(): Promise<void> {
   const healthy = await waitHealthy(env.lanUrl);
   console.log(healthy ? '  ✓ The server answers.' : `  ✗ No answer after ${HEALTH_WAIT_MS / 1000} s. Check: ssh ${env.ssh} docker logs ${CONTAINER}`);
   if (token) {
-    console.log(`
-  Token (shown once; save it in your password manager):
+    const where = `ssh ${env.ssh} grep DC_TOKEN ${shQuote(`${env.remoteDir}/docker-compose.yml`)}`;
+    // Shown only in a terminal, so it doesn't end up in a log or a transcript.
+    console.log(process.stdout.isTTY
+      ? `
+  Token (save it in your password manager):
 
     ${token}
-
-  Then: pnpm run register-mcp, and pnpm run signin-helper -- --set-token`);
+`
+      : `
+  The token is in the server's compose file (mode 600). Read it with:
+    ${where}
+`);
+    console.log('  Then: pnpm run register-mcp, and pnpm run signin-helper -- --set-token');
   }
   console.log(`
   LAN:       ${env.lanUrl}

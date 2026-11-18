@@ -34,9 +34,15 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 # Chromium outside /data, readable by UID 1000. --with-deps adds the system libraries it needs.
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN pnpm exec playwright install --with-deps chromium \
- && chmod -R a+rX /ms-playwright
+# The ~200 MB download has stalled on the server's connection before, so allow longer stalls
+# (Playwright's default is 30 s) and up to three attempts.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
+RUN ok=; for attempt in 1 2 3; do \
+      pnpm exec playwright install --with-deps chromium && ok=1 && break; \
+      echo "Chromium download failed (attempt $attempt of 3)"; sleep 15; \
+    done; \
+    [ -n "$ok" ] && chmod -R a+rX /ms-playwright
 
 COPY . .
 RUN pnpm exec vite build web --logLevel warn
