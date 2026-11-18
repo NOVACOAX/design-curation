@@ -16,7 +16,7 @@ let tmp: string;
 let app: Hono;
 let events: EventHub;
 let queue: { enqueue: ReturnType<typeof vi.fn>; retry: ReturnType<typeof vi.fn>; emit: ReturnType<typeof vi.fn> };
-let openSignIn: Mock<(url: string) => Promise<void>>;
+let importCookies: Mock<(cookies: unknown[]) => Promise<void>>;
 let webDir: string;
 
 beforeEach(async () => {
@@ -24,9 +24,9 @@ beforeEach(async () => {
   process.env.DC_LIBRARY_DIR = path.join(tmp, 'library');
   webDir = path.join(tmp, 'dist');
   queue = { enqueue: vi.fn(), retry: vi.fn(), emit: vi.fn() };
-  openSignIn = vi.fn(async (_url: string) => undefined);
+  importCookies = vi.fn(async (_cookies: unknown[]) => undefined);
   events = new EventHub();
-  app = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => null });
+  app = createApp({ queue: queue as unknown as CaptureQueue, events, importCookies, webDir, token: () => null });
 });
 afterEach(async () => {
   closeIndex();
@@ -302,22 +302,108 @@ describe('refs', () => {
     expect((await post('/api/refs/99/attach', form({ file: png() }))).status).toBe(404);
   });
 
-  test('signin answers 202 at once, then retries when the window closes', async () => {
-    const ref = await linkRef('https://www.instagram.com/p/abc/');
-    let close = () => {};
-    openSignIn.mockImplementation(() => new Promise<void>(resolve => { close = resolve; }));
-    const res = await app.request(`/api/refs/${ref.fm.id}/signin`, { method: 'POST' });
-    expect(res.status).toBe(202);
-    expect(openSignIn).toHaveBeenCalledWith('https://www.instagram.com/p/abc/');
-    expect(queue.retry).not.toHaveBeenCalled();
-    close();
-    await vi.waitFor(() => expect(queue.retry).toHaveBeenCalledWith(ref.fm.id));
-  });
+  describe('cookies endpoint', () => {
+    const cookie = (domain: string, name = 'sid') => ({
+      name, value: 'v', domain, path: '/', expires: 1900000000, httpOnly: true, secure: true, sameSite: 'Lax' as const,
+    });
+    const send = (id: number, body: unknown) => postJson(`/api/refs/${id}/cookies`, body);
 
-  test('signin on an upload without a url → 400', async () => {
-    const ref = await createRef({ category: 'graphic', source: { kind: 'upload', platform: 'upload', file_name: 'a.png' } });
-    expect((await app.request(`/api/refs/${ref.fm.id}/signin`, { method: 'POST' })).status).toBe(400);
-    expect(openSignIn).not.toHaveBeenCalled();
+    test('imports matching cookies and retries', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const cookies = [cookie('.instagram.com', 'sessionid'), cookie('www.instagram.com', 'csrftoken')];
+      const res = await send(ref.fm.id, { cookies });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, imported: 2, dropped: 0 });
+      expect(importCookies).toHaveBeenCalledWith(cookies);
+      expect(queue.retry).toHaveBeenCalledWith(ref.fm.id);
+    });
+
+    test('drops cookies for other sites and reports the count', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const keep = cookie('.instagram.com', 'sessionid');
+      const res = await send(ref.fm.id, { cookies: [keep, cookie('.google.com', 'SID')] });
+      expect(await res.json()).toEqual({ ok: true, imported: 1, dropped: 1 });
+      expect(importCookies).toHaveBeenCalledWith([keep]);
+      expect(queue.retry).toHaveBeenCalledWith(ref.fm.id);
+    });
+
+    test('does not match a lookalike domain', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const res = await send(ref.fm.id, { cookies: [cookie('.notinstagram.com')] });
+      expect(await res.json()).toEqual({ ok: true, imported: 0, dropped: 1 });
+      expect(importCookies).not.toHaveBeenCalled();
+    });
+
+    test('drops a bare public-suffix cookie', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const res = await send(ref.fm.id, { cookies: [cookie('.com')] });
+      expect(await res.json()).toEqual({ ok: true, imported: 0, dropped: 1 });
+    });
+
+    test('finalUrl host is allowed', async () => {
+      const ref = await linkRef('https://pin.it/x');
+      const pin = cookie('.pinterest.com', '_auth');
+      const res = await send(ref.fm.id, {
+        cookies: [pin, cookie('.google.com')],
+        finalUrl: 'https://www.pinterest.com/pin/1',
+      });
+      expect(await res.json()).toEqual({ ok: true, imported: 1, dropped: 1 });
+      expect(importCookies).toHaveBeenCalledWith([pin]);
+    });
+
+    test('an invalid finalUrl is 400', async () => {
+      const ref = await linkRef('https://pin.it/x');
+      const res = await send(ref.fm.id, { cookies: [cookie('.pin.it')], finalUrl: 'not a url' });
+      expect(res.status).toBe(400);
+      expect(importCookies).not.toHaveBeenCalled();
+    });
+
+    test('more than 500 cookies is 400', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const cookies = Array.from({ length: 501 }, (_, i) => cookie('.instagram.com', `c${i}`));
+      expect((await send(ref.fm.id, { cookies })).status).toBe(400);
+      expect(importCookies).not.toHaveBeenCalled();
+      expect(queue.retry).not.toHaveBeenCalled();
+    });
+
+    test('bad cookie shape is 400', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      for (const bad of [
+        { ...cookie('.instagram.com'), expires: 'soon' },
+        { ...cookie('.instagram.com'), sameSite: 'Sometimes' },
+        { ...cookie('.instagram.com'), extra: 1 },
+        { name: 'only-a-name' },
+      ]) {
+        expect((await send(ref.fm.id, { cookies: [bad] })).status).toBe(400);
+      }
+      expect((await send(ref.fm.id, { cookies: 'nope' })).status).toBe(400);
+      expect(importCookies).not.toHaveBeenCalled();
+    });
+
+    test('a ref without a url is 400', async () => {
+      const ref = await createRef({ category: 'graphic', source: { kind: 'upload', platform: 'upload', file_name: 'a.png' } });
+      const res = await send(ref.fm.id, { cookies: [cookie('.instagram.com')] });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'This ref has no link to sign in to' });
+      expect(importCookies).not.toHaveBeenCalled();
+    });
+
+    test('unknown ref is 404', async () => {
+      expect((await send(99, { cookies: [] })).status).toBe(404);
+    });
+
+    test('an import failure is not swallowed and does not retry', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      importCookies.mockRejectedValueOnce(new Error('profile locked'));
+      const res = await send(ref.fm.id, { cookies: [cookie('.instagram.com')] });
+      expect(res.status).toBe(500);
+      expect(queue.retry).not.toHaveBeenCalled();
+    });
+
+    test('signin route is gone (404)', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      expect((await app.request(`/api/refs/${ref.fm.id}/signin`, { method: 'POST' })).status).toBe(404);
+    });
   });
 
   test('brief returns markdown; style-guide is for motion only', async () => {
@@ -479,7 +565,7 @@ describe('token auth', () => {
   const bearer = { Authorization: 'Bearer secret' };
 
   beforeEach(() => {
-    authed = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => 'secret' });
+    authed = createApp({ queue: queue as unknown as CaptureQueue, events, importCookies, webDir, token: () => 'secret' });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -646,7 +732,7 @@ describe('token auth', () => {
   });
 
   test('no token configured leaves everything open', async () => {
-    const open = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => null });
+    const open = createApp({ queue: queue as unknown as CaptureQueue, events, importCookies, webDir, token: () => null });
     expect((await open.request('/api/stats')).status).toBe(200);
     expect((await open.request('/healthz')).status).toBe(200);
     expect((await open.request('/media/0001-x/capture/nope.png')).status).toBe(404);

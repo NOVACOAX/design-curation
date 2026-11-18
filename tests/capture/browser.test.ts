@@ -7,6 +7,14 @@ import path from 'node:path';
 type LaunchOptions = { headless: boolean; viewport: unknown; recordVideo?: unknown };
 
 class FakePage extends EventEmitter {
+  frame = { url: () => this.currentUrl };
+  currentUrl = 'about:blank';
+  mainFrame = () => this.frame;
+  /** Simulates a top-level navigation. */
+  navigate(url: string) {
+    this.currentUrl = url;
+    this.emit('framenavigated', this.frame);
+  }
   goto = vi.fn(async () => undefined);
   isClosed = false;
   close = vi.fn(async () => {
@@ -27,6 +35,9 @@ class FakeContext extends EventEmitter {
     return page;
   });
   cookies = vi.fn(async () => this.cookieList);
+  addCookies = vi.fn(async (cookies: Record<string, unknown>[]) => {
+    this.cookieList.push(...cookies);
+  });
   close = vi.fn(async () => {
     this.closed = true;
     this.emit('close');
@@ -53,7 +64,7 @@ vi.mock('playwright', () => ({
   },
 }));
 
-const { withContext, openSignIn, exportCookies, ProfileBusyError, signInEvents } = await import('../../src/capture/browser.ts');
+const { withContext, openSignIn, exportCookies, importCookies, cookiesForHosts, ProfileBusyError, signInEvents } = await import('../../src/capture/browser.ts');
 
 let tmp: string;
 const savedProfile = process.env.DC_PROFILE_DIR;
@@ -204,6 +215,60 @@ describe('openSignIn', () => {
     await ctx.pageList[0]!.close(); // the user closes the last tab
     await promise;
     expect(done).toHaveBeenCalled();
+  });
+
+  test('resolves with the last top-level url seen, across pages', async () => {
+    const promise = openSignIn('https://pin.it/x');
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    const first = ctx.pageList[0]!;
+    first.navigate('https://pin.it/x');
+    first.navigate('https://www.pinterest.com/login');
+    // A subframe navigation is not the page's url.
+    first.emit('framenavigated', { url: () => 'https://ads.example.com/frame' });
+    const second = await ctx.newPage(); // popup or new tab
+    second.navigate('https://www.pinterest.com/pin/1');
+    await first.close();
+    await second.close();
+    expect(await promise).toBe('https://www.pinterest.com/pin/1');
+  });
+
+  test('resolves with the starting url when nothing navigated', async () => {
+    const promise = openSignIn('https://example.com/login');
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    await ctx.pageList[0]!.close();
+    expect(await promise).toBe('https://example.com/login');
+  });
+});
+
+describe('importCookies', () => {
+  test('adds the cookies to the profile through withContext', async () => {
+    const cookies = [
+      { name: 'sid', value: 'v', domain: '.instagram.com', path: '/', expires: 1900000000, httpOnly: true, secure: true, sameSite: 'Lax' as const },
+    ];
+    await importCookies(cookies);
+    expect(mock.launches).toHaveLength(1);
+    expect(launchOpts(0).headless).toBe(true);
+    const ctx = mock.contexts[0] as FakeContext;
+    expect(ctx.addCookies).toHaveBeenCalledWith(cookies);
+    expect(ctx.closed).toBe(true);
+  });
+});
+
+describe('cookiesForHosts', () => {
+  test('returns cookies matching any of the hosts', async () => {
+    mock.cookies = [
+      { name: 'a', value: '1', domain: '.instagram.com', path: '/', expires: -1, httpOnly: false, secure: false },
+      { name: 'b', value: '2', domain: 'www.pinterest.com', path: '/', expires: -1, httpOnly: false, secure: false },
+      { name: 'c', value: '3', domain: '.example.com', path: '/', expires: -1, httpOnly: false, secure: false },
+      { name: 'd', value: '4', domain: '.notinstagram.com', path: '/', expires: -1, httpOnly: false, secure: false },
+    ];
+    const found = await cookiesForHosts(['www.instagram.com', 'pinterest.com']);
+    expect(found.map(c => c.name)).toEqual(['a', 'b']);
+    expect(await cookiesForHosts([])).toEqual([]);
   });
 });
 

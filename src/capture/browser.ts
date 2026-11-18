@@ -73,23 +73,41 @@ export async function withContext<T>(
   }
 }
 
-/** Opens `url` in a visible window on the shared profile; resolves when the user closes the window. */
-export async function openSignIn(url: string): Promise<void> {
-  await withContext(
+/**
+ * Opens `url` in a visible window on the shared profile; resolves when the user closes the window, with the last
+ * top-level page URL seen (so a short link that redirected is known by where it ended up).
+ */
+export async function openSignIn(url: string): Promise<string> {
+  return withContext(
     async ctx => {
+      let last = url;
+      const track = (page: Page) => {
+        page.on('framenavigated', frame => {
+          if (frame !== page.mainFrame()) return;
+          const next = frame.url();
+          if (next && next !== 'about:blank') last = next;
+        });
+      };
       const closed = new Promise<void>(resolve => {
         ctx.on('close', () => resolve());
         // Closing the last tab ends the session on some platforms, so treat that as "done" too.
         const checkEmpty = () => {
           if (ctx.pages().length === 0) resolve();
         };
-        ctx.on('page', page => page.on('close', checkEmpty));
-        for (const page of ctx.pages()) page.on('close', checkEmpty);
+        ctx.on('page', page => {
+          track(page);
+          page.on('close', checkEmpty);
+        });
+        for (const page of ctx.pages()) {
+          track(page);
+          page.on('close', checkEmpty);
+        }
       });
       const page = ctx.pages()[0] ?? (await ctx.newPage());
       // A failed navigation still leaves the window open so the user can type the address themselves.
       await page.goto(url).catch(() => undefined);
       await closed;
+      return last;
     },
     { headed: true },
   );
@@ -99,7 +117,7 @@ export async function openSignIn(url: string): Promise<void> {
 // Cookies for yt-dlp
 // ---------------------------------------------------------------------------
 
-function cookieMatchesHost(cookie: Cookie, host: string): boolean {
+export function cookieMatchesHost(cookie: Cookie, host: string): boolean {
   const domain = cookie.domain.replace(/^\./, '').toLowerCase();
   const bare = host.replace(/^www\./, '');
   return host === domain || host.endsWith(`.${domain}`) || domain.endsWith(`.${bare}`);
@@ -131,6 +149,18 @@ export async function exportCookies(url: string, outFile: string): Promise<strin
   await fs.mkdir(path.dirname(outFile), { recursive: true });
   await fs.writeFile(outFile, `${lines.join('\n')}\n`, { mode: 0o600 });
   return outFile;
+}
+
+/** The profile's cookies for any of `hosts`, for a helper that uploads them to another machine. */
+export async function cookiesForHosts(hosts: string[]): Promise<Cookie[]> {
+  const wanted = hosts.map(host => host.toLowerCase());
+  const cookies = await withContext(ctx => ctx.cookies());
+  return cookies.filter(cookie => wanted.some(host => cookieMatchesHost(cookie, host)));
+}
+
+/** Adds cookies to the profile. Waits its turn on the profile like any capture. */
+export async function importCookies(cookies: Cookie[]): Promise<void> {
+  await withContext(ctx => ctx.addCookies(cookies));
 }
 
 // ---------------------------------------------------------------------------

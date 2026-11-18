@@ -2,7 +2,7 @@ import { serve } from '@hono/node-server';
 import { PORT, assertSafeToStart, authToken, serverHost } from '../core/config.ts';
 import { rebuildIndex } from '../core/searchIndex.ts';
 import { captureQueue, resumeUnfinished } from '../capture/pipeline.ts';
-import { openSignIn } from '../capture/browser.ts';
+import { importCookies } from '../capture/browser.ts';
 import { createApp } from './app.ts';
 import { EventHub, startLibraryWatcher } from './events.ts';
 
@@ -29,7 +29,7 @@ captureQueue.on('changed', (id: number) => {
   events.emit({ type: 'counts' });
 });
 
-const app = createApp({ queue: captureQueue, events, openSignIn });
+const app = createApp({ queue: captureQueue, events, importCookies });
 
 const server = serve({
   fetch: app.fetch,

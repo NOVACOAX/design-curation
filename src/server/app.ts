@@ -27,6 +27,8 @@ import type { SearchQuery } from '../core/searchIndex.ts';
 import { makeLinker } from '../mcp/links.ts';
 import { createMcpServer } from '../mcp/server.ts';
 import { attachFileToRef } from '../capture/pipeline.ts';
+import type { Cookie } from 'playwright';
+import { cookieMatchesHost } from '../capture/browser.ts';
 import type { CaptureQueue } from '../capture/pipeline.ts';
 import { detectSource } from '../capture/detect.ts';
 import { sha256File } from '../capture/media.ts';
@@ -35,10 +37,40 @@ import { SESSION_COOKIE, SESSION_MAX_AGE_S, authMiddleware, sessionValue, tokens
 import type { EventHub } from './events.ts';
 import { LOGIN_HTML } from './loginPage.ts';
 
+const COOKIE_SHAPE = z
+  .object({
+    name: z.string(),
+    value: z.string(),
+    domain: z.string(),
+    path: z.string(),
+    expires: z.number(),
+    httpOnly: z.boolean(),
+    secure: z.boolean(),
+    sameSite: z.enum(['Strict', 'Lax', 'None']),
+  })
+  .strict();
+const COOKIE_UPLOAD = z.object({ cookies: z.array(COOKIE_SHAPE).max(500), finalUrl: z.string().optional() }).strict();
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/** A cookie is kept when its domain covers one of the ref's hosts; a bare suffix such as `.com` never does. */
+function cookieAllowed(cookie: Cookie, hosts: string[]): boolean {
+  const domain = cookie.domain.replace(/^\./, '').toLowerCase();
+  if (!domain.includes('.') && !hosts.includes(domain)) return false;
+  return hosts.some(host => host !== '' && cookieMatchesHost(cookie, host));
+}
+
 export type AppDeps = {
   queue: CaptureQueue;
   events: EventHub;
-  openSignIn: (url: string) => Promise<void>;
+  /** Adds uploaded sign-in cookies to the capture profile. */
+  importCookies: (cookies: Cookie[]) => Promise<void>;
   /** Folder holding the built web UI. Defaults to `<repo>/web/dist`; tests point it elsewhere. */
   webDir?: string;
   /** Shared secret, read per request. Defaults to `DC_TOKEN`; null turns auth off. */
@@ -473,17 +505,22 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ ok: true });
   });
 
-  app.post('/api/refs/:id/signin', async c => {
+  app.post('/api/refs/:id/cookies', async c => {
     const ref = await readRef(parseId(c.req.param('id')));
     const url = ref.fm.source.url;
     if (!url) throw badRequest('This ref has no link to sign in to');
-    const id = ref.fm.id;
-    // The window stays open until the user closes it, so the response must not wait for it.
-    deps.openSignIn(url).then(
-      () => queue.retry(id),
-      error => console.error(`Sign-in window for ref ${id} failed:`, error),
-    );
-    return c.json({ ok: true }, 202);
+    const body = await jsonBody(c, COOKIE_UPLOAD);
+    const hosts = [hostOf(url)];
+    if (body.finalUrl !== undefined) {
+      const finalHost = hostOf(body.finalUrl);
+      if (!finalHost) throw badRequest('finalUrl is not a valid URL');
+      hosts.push(finalHost);
+    }
+    const kept = body.cookies.filter(cookie => cookieAllowed(cookie, hosts));
+    // Cookies swept up from other sites (a "sign in with Google" step, say) are dropped, not fatal.
+    if (kept.length > 0) await deps.importCookies(kept);
+    queue.retry(ref.fm.id);
+    return c.json({ ok: true, imported: kept.length, dropped: body.cookies.length - kept.length });
   });
 
   app.get('/api/refs/:id/brief', async c => {

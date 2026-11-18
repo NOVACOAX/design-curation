@@ -19,7 +19,7 @@ beforeEach(async () => {
   app = createApp({
     queue: queue as unknown as CaptureQueue,
     events: new EventHub(),
-    openSignIn: async () => undefined,
+    importCookies: async () => undefined,
     webDir: tmp,
     token: () => 'secret',
   });
