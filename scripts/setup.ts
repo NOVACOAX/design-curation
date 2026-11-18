@@ -7,7 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { HOST, PORT, REPO_ROOT, paths } from '../src/core/config.ts';
+import { PORT, REPO_ROOT, paths } from '../src/core/config.ts';
 
 export const MCP_NAME = 'design-curation';
 
@@ -117,7 +117,7 @@ async function main(): Promise<void> {
   console.log(`
 Done.
   Run: pnpm run server
-  Open http://${HOST}:${PORT} in Chrome → Install
+  Open http://127.0.0.1:${PORT} in Chrome → Install
   Then stop the server and run: pnpm run install-launcher
   In Claude Code: "analyse new refs"`);
 }

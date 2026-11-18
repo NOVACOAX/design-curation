@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { HOST, PORT } from '../core/config.ts';
+import { PORT, serverHost } from '../core/config.ts';
 import { rebuildIndex } from '../core/searchIndex.ts';
 import { captureQueue, resumeUnfinished } from '../capture/pipeline.ts';
 import { openSignIn } from '../capture/browser.ts';
@@ -59,10 +59,10 @@ const server = serve({
     idle?.touch();
     return app.fetch(request, env);
   },
-  hostname: HOST,
+  hostname: serverHost(),
   port: PORT,
 }, () => {
-  console.log(`Design Curation → http://${HOST}:${PORT}`);
+  console.log(`Design Curation → http://${serverHost()}:${PORT}`);
   // Only once the port is ours: a second instance must not start captures before it finds out it can't serve.
   startLibraryWatcher(events);
   resumeUnfinished(captureQueue).catch(error => console.error('Could not resume unfinished captures:', error));

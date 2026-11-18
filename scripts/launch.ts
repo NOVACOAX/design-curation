@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { HOST, PORT, REPO_ROOT } from '../src/core/config.ts';
+import { PORT, REPO_ROOT } from '../src/core/config.ts';
 import { hideShim, launcherPaths } from './launcher.ts';
 import type { LauncherPaths } from './launcher.ts';
 
@@ -15,7 +15,7 @@ const LOG_LIMIT_BYTES = 5 * 1024 * 1024;
 
 export async function isServerUp(): Promise<boolean> {
   try {
-    const res = await fetch(`http://${HOST}:${PORT}/api/stats`, { signal: AbortSignal.timeout(1000) });
+    const res = await fetch(`http://127.0.0.1:${PORT}/api/stats`, { signal: AbortSignal.timeout(1000) });
     return res.ok;
   } catch {
     return false;
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   }
 
   if (!fs.existsSync(paths.hiddenShim)) {
-    await alert(`Chrome's app for Design Curation is missing. Open http://${HOST}:${PORT} in Chrome → Install, then run \`pnpm run install-launcher\`.`);
+    await alert(`Chrome's app for Design Curation is missing. Open http://127.0.0.1:${PORT} in Chrome → Install, then run \`pnpm run install-launcher\`.`);
     process.exit(1);
   }
   await execFileAsync('open', [paths.hiddenShim]);

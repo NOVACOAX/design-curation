@@ -9,12 +9,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { HOST, PORT, REPO_ROOT } from '../src/core/config.ts';
+import { PORT, REPO_ROOT } from '../src/core/config.ts';
 import type { Exec } from './setup.ts';
 
 export const LAUNCHER_ID = 'local.design-curation.launcher';
 export const APP_NAME = 'Design Curation';
-const APP_URL = `http://${HOST}:${PORT}/`;
+const APP_URL = `http://127.0.0.1:${PORT}/`;
 const LSREGISTER =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
