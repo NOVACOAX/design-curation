@@ -56,3 +56,15 @@ test('/mcp without Bearer is 401', async () => {
   }));
   expect(res.status).toBe(401);
 });
+
+test('GET and DELETE /mcp are 405 with Allow: POST, even when authed', async () => {
+  for (const method of ['GET', 'DELETE']) {
+    const res = await app.fetch(new Request('http://home.test/mcp', {
+      method,
+      headers: { Authorization: 'Bearer secret', accept: 'text/event-stream' },
+    }));
+    expect(res.status).toBe(405);
+    expect(res.headers.get('allow')).toBe('POST');
+    expect((await res.json()).error.code).toBe(-32000);
+  }
+});

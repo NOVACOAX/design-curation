@@ -371,6 +371,27 @@ test('get_ref_for_analysis prints no server paths', async () => {
   expect(r).not.toContain(tmp);
 });
 
+test('list_pending scrubs library paths from capture errors', async () => {
+  await makeRef({ category: 'web', title: 'Broken', source: link }, r => {
+    r.fm.capture = { state: 'failed', updated: r.fm.added, error: `ENOENT: no such file ${tmp}/refs/0001-broken/capture/x.png` };
+  });
+  const out = textOf(await call('list_pending'));
+  expect(out).toMatch('capture failed');
+  expect(out).not.toContain(tmp);
+  expect(out).toContain('<library>/refs/0001-broken/capture/x.png');
+});
+
+test('link for a file with non-ASCII characters is encoded and verifies', async () => {
+  const ref = await makeRef({ category: 'motion', title: 'Cafe film', source: { kind: 'upload', platform: 'upload', file_name: 'café.mov' } });
+  await fs.writeFile(path.join(refFiles(ref).source, 'café.mov'), 'x');
+  const text = textOf(await call('get_ref', { ref: 'cafe-film', include_media: false }));
+  const m = /(http:\/\/test:1\/media\/\S*caf%C3%A9\.mov)\?exp=(\d+)&sig=([0-9a-f]{64})/.exec(text);
+  expect(m).not.toBeNull();
+  const rel = decodeURIComponent(new URL(m![1]).pathname.slice('/media/'.length));
+  expect(rel).toBe(`${path.basename(ref.dir)}/source/café.mov`);
+  expect(verifyMediaSignature(rel, m![2], m![3], 'k', 0)).toBe('ok');
+});
+
 test('link for a file with spaces verifies', async () => {
   const ref = await makeRef({ category: 'motion', title: 'Clip film', source: { kind: 'upload', platform: 'upload', file_name: 'my clip.mov' } });
   await fs.writeFile(path.join(refFiles(ref).source, 'my clip.mov'), 'x');

@@ -555,11 +555,23 @@ export function createApp(deps: AppDeps): Hono {
 
   // --- MCP over HTTP ------------------------------------------------------------
   // Stateless: a fresh server and transport per request. Auth already ran in the middleware above.
+  // Only POST is served: a GET would open an SSE stream that nothing writes to and that holds the server open.
+  app.on(['GET', 'DELETE'], '/mcp', c => c.json(
+    { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null },
+    405,
+    { Allow: 'POST' },
+  ));
   app.all('/mcp', async c => {
     const server = createMcpServer({ link: makeLinker(publicUrl() ?? new URL(c.req.url).origin, getToken()) });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
-    return transport.handleRequest(c.req.raw);
+    try {
+      await server.connect(transport);
+      // In JSON mode the response is complete once this resolves, so nothing outlives the request.
+      return await transport.handleRequest(c.req.raw);
+    } finally {
+      await transport.close().catch(() => {});
+      await server.close().catch(() => {});
+    }
   });
 
   app.all('/api/*', c => c.json({ error: 'Not found' }, 404));
