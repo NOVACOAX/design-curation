@@ -334,6 +334,15 @@ describe('refs', () => {
       expect(importCookies).not.toHaveBeenCalled();
     });
 
+    test('a partitioned cookie keeps its partitionKey', async () => {
+      const ref = await linkRef('https://www.instagram.com/p/abc/');
+      const partitioned = { ...cookie('.instagram.com', 'chips'), partitionKey: 'https://instagram.com' };
+      const res = await send(ref.fm.id, { cookies: [partitioned] });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, imported: 1, dropped: 0 });
+      expect(importCookies).toHaveBeenCalledWith([partitioned]);
+    });
+
     test('drops a bare public-suffix cookie', async () => {
       const ref = await linkRef('https://www.instagram.com/p/abc/');
       const res = await send(ref.fm.id, { cookies: [cookie('.com')] });

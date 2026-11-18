@@ -47,6 +47,8 @@ const COOKIE_SHAPE = z
     httpOnly: z.boolean(),
     secure: z.boolean(),
     sameSite: z.enum(['Strict', 'Lax', 'None']),
+    // Chromium fills this in for partitioned (CHIPS) cookies.
+    partitionKey: z.string().optional(),
   })
   .strict();
 const COOKIE_UPLOAD = z.object({ cookies: z.array(COOKIE_SHAPE).max(500), finalUrl: z.string().optional() }).strict();
