@@ -169,7 +169,7 @@ export async function promptConfig(file: string = CONFIG_FILE): Promise<void> {
   const current = await readConfig(file).catch(() => null);
   const fallback = current?.server ?? DEFAULT_SERVER;
   const server = (await ask(`Server address [${fallback}]: `)) || fallback;
-  const token = await ask('Token (not shown): ', { hidden: true });
+  const token = await ask('Token (paste it; it won\'t show): ', { hidden: true });
   await writeConfig({ server, token }, file);
   console.log(`Saved ${file} (mode 600).`);
 }
@@ -177,7 +177,10 @@ export async function promptConfig(file: string = CONFIG_FILE): Promise<void> {
 async function main(): Promise<void> {
   const args = process.argv.slice(2).filter(arg => arg !== '--');
   if (args.includes('--set-token')) {
-    await promptConfig();
+    await promptConfig().catch(error => {
+      console.error(`\nNothing was saved: ${(error as Error).message}. Copy the token first; it doesn't show while you paste it.`);
+      process.exitCode = 1;
+    });
     return;
   }
   const link = args[0];
