@@ -559,8 +559,10 @@ export function createApp(deps: AppDeps): Hono {
 
   // --- Live events --------------------------------------------------------------
 
-  app.get('/api/events', c =>
-    streamSSE(c, async stream => {
+  app.get('/api/events', c => {
+    // A reverse proxy (nginx) would otherwise hold events in its buffer.
+    c.header('X-Accel-Buffering', 'no');
+    return streamSSE(c, async stream => {
       const unsubscribe = events.subscribe(evt => {
         stream.writeSSE({ event: evt.type, data: JSON.stringify(evt) }).catch(() => undefined);
       });
@@ -575,8 +577,8 @@ export function createApp(deps: AppDeps): Hono {
         clearInterval(ping);
         unsubscribe();
       }
-    }),
-  );
+    });
+  });
 
   // --- Media --------------------------------------------------------------------
 

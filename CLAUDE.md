@@ -28,7 +28,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 
 ## Where things live
 
-- **On the server:** `/DATA/AppData/design-curation/`, mounted at `/data` in the container: `library/`, `browser-profile/`, `src/` (the rsync'd repo the image is built from) and `docker-compose.yml` (mode 600, holds the token). LAN `http://192.168.1.50:4637`, Tailscale `http://my-server.example-tailnet.ts.net:4637`, SSH host `my-server`.
+- **On the server:** `/DATA/AppData/design-curation/`, mounted at `/data` in the container: `library/`, `browser-profile/`, `src/` (the rsync'd repo the image is built from) and `docker-compose.yml` (mode 600, holds the token). At home `http://design.home` (Pi-hole local DNS record, plus Nginx Proxy Manager proxy host 24 → 192.168.1.50:4637), LAN `http://192.168.1.50:4637`, Tailscale `http://my-server.example-tailnet.ts.net:4637`, SSH host `my-server`.
 - **Image:** `Dockerfile`, built on the server as `design-curation:local`; container `design-curation`. CasaOS compose template: `deploy/casaos/docker-compose.yml`. Deploy settings: `deploy/server.env` (git-ignored; see `deploy/server.env.example`).
 - `library/` (override with `DC_LIBRARY_DIR`): `refs/NNNN-slug/ref.md` plus `source/`, `capture/`, `frames/`, `thumb.webp`; `families/*.md`; `trash/`; `index.sqlite` (derived, rebuildable).
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile captures use. No passwords are stored anywhere.

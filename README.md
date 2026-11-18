@@ -4,10 +4,11 @@ A private library of design references, sorted into six categories: Web, App, Ph
 
 It runs as an always-on app on the home server (`my-server`, under CasaOS). Everything stays there as plain files in `/DATA/AppData/design-curation/library/`. `cat library/refs/0012-*/ref.md` is a readable brief even without the app.
 
-- On the LAN: http://192.168.1.50:4637
+- At home: http://design.home (Pi-hole's local DNS plus Nginx Proxy Manager, like the other `.home` apps)
+- On the LAN by address: http://192.168.1.50:4637
 - Anywhere, over Tailscale: http://my-server.example-tailnet.ts.net:4637
 
-The first visit asks for the token. Your browser then keeps a session cookie for a year.
+The first visit asks for the token. Your browser then keeps a session cookie for a year, separately for each address.
 
 ## Installing on the server
 

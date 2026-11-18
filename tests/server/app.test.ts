@@ -536,6 +536,8 @@ describe('events', () => {
     });
     const res = await app.request('/api/events');
     expect(res.headers.get('content-type')).toContain('text/event-stream');
+    // Behind nginx (Nginx Proxy Manager for design.home), events must not wait in its buffer.
+    expect(res.headers.get('x-accel-buffering')).toBe('no');
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let seen = decoder.decode((await reader.read()).value);
