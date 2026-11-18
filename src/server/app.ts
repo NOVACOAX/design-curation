@@ -7,12 +7,13 @@ import { pipeline } from 'node:stream/promises';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { markForReanalysis } from '../core/analysis.ts';
 import { renderBrief } from '../core/brief.ts';
 import { CATEGORIES } from '../core/categories.ts';
-import { REPO_ROOT, paths } from '../core/config.ts';
+import { REPO_ROOT, authToken, paths } from '../core/config.ts';
 import { FamilyNotFoundError, acceptFamily, listFamilies, mergeFamilies, readFamily, renameFamily } from '../core/families.ts';
 import {
   RefNotFoundError, createRef, editRef, findDuplicate, readRef, refFiles, renderBody, trashRef,
@@ -27,7 +28,9 @@ import type { CaptureQueue } from '../capture/pipeline.ts';
 import { detectSource } from '../capture/detect.ts';
 import { sha256File } from '../capture/media.ts';
 import type { FramesManifest } from '../capture/media.ts';
+import { SESSION_COOKIE, SESSION_MAX_AGE_S, authMiddleware, sessionValue, tokensEqual } from './auth.ts';
 import type { EventHub } from './events.ts';
+import { LOGIN_HTML } from './loginPage.ts';
 
 export type AppDeps = {
   queue: CaptureQueue;
@@ -35,11 +38,14 @@ export type AppDeps = {
   openSignIn: (url: string) => Promise<void>;
   /** Folder holding the built web UI. Defaults to `<repo>/web/dist`; tests point it elsewhere. */
   webDir?: string;
+  /** Shared secret, read per request. Defaults to `DC_TOKEN`; null turns auth off. */
+  token?: () => string | null;
 };
 
 const UPLOAD_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.mp4', '.mov', '.webm']);
 const STATUSES = new Set(['pending', 'analysed', 'capture_failed', 'needs_attention']);
 const PING_MS = 25_000;
+const WRONG_TOKEN_DELAY_MS = 1000;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -295,7 +301,10 @@ const PatchBody = z.object({
 
 export function createApp(deps: AppDeps): Hono {
   const { queue, events } = deps;
+  const getToken = deps.token ?? authToken;
   const app = new Hono();
+
+  app.use('*', authMiddleware(getToken));
 
   app.onError((error, c) => {
     if (error instanceof RefNotFoundError || error instanceof FamilyNotFoundError) {
@@ -304,6 +313,26 @@ export function createApp(deps: AppDeps): Hono {
     if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
     console.error(`${c.req.method} ${c.req.path} failed:`, error);
     return c.json({ error: error instanceof Error ? error.message : 'Internal error' }, 500);
+  });
+
+  // --- Auth ---------------------------------------------------------------------
+
+  app.get('/healthz', c => c.json({ ok: true }));
+
+  app.get('/login', c => c.html(LOGIN_HTML));
+
+  app.post('/api/session', async c => {
+    const { token } = await jsonBody(c, z.object({ token: z.string() }));
+    const expected = getToken();
+    if (expected === null) return c.json({ ok: true });
+    if (!tokensEqual(token.trim(), expected)) {
+      await new Promise(resolve => setTimeout(resolve, WRONG_TOKEN_DELAY_MS));
+      return c.json({ error: 'Wrong token' }, 401);
+    }
+    setCookie(c, SESSION_COOKIE, sessionValue(expected), {
+      httpOnly: true, sameSite: 'Lax', path: '/', maxAge: SESSION_MAX_AGE_S,
+    });
+    return c.json({ ok: true });
   });
 
   // --- Stats, search, detect -------------------------------------------------

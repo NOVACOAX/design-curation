@@ -9,6 +9,7 @@ import { proposeFamily } from '../../src/core/families.ts';
 import { createRef, readRef, refFiles, writeRef } from '../../src/core/refStore.ts';
 import { closeIndex } from '../../src/core/searchIndex.ts';
 import { createApp } from '../../src/server/app.ts';
+import { sessionValue, signMediaPath } from '../../src/server/auth.ts';
 import { EventHub } from '../../src/server/events.ts';
 
 let tmp: string;
@@ -486,5 +487,157 @@ describe('web UI', () => {
     expect(js.headers.get('cache-control')).toContain('immutable');
     expect((await app.request('/assets/missing.js')).status).toBe(404);
     expect((await app.request('/api/nope')).status).toBe(404);
+  });
+});
+
+describe('token auth', () => {
+  let authed: Hono;
+  const bearer = { Authorization: 'Bearer secret' };
+
+  beforeEach(() => {
+    authed = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => 'secret' });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const login = (token: string) =>
+    authed.request('/api/session', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }),
+    });
+  async function cookie(): Promise<string> {
+    const res = await login('secret');
+    return res.headers.get('set-cookie')!.split(';')[0];
+  }
+  async function mediaFor(name: string) {
+    const ref = await linkRef();
+    await fs.writeFile(path.join(refFiles(ref).capture, name), '0123456789');
+    return `${path.basename(ref.dir)}/capture/${name}`;
+  }
+  const signed = (rel: string, exp: number) =>
+    `/media/${rel.split('/').map(encodeURIComponent).join('/')}?exp=${exp}&sig=${signMediaPath(rel, exp, 'secret')}`;
+  const nowS = () => Math.floor(Date.now() / 1000);
+
+  test('healthz is open', async () => {
+    const res = await authed.request('/healthz');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  test('api without a token is 401; with Bearer it is 200', async () => {
+    const none = await authed.request('/api/stats');
+    expect(none.status).toBe(401);
+    expect(await none.json()).toEqual({ error: 'Token required' });
+    expect((await authed.request('/api/stats', { headers: { Authorization: 'Bearer wrong' } })).status).toBe(401);
+    expect((await authed.request('/api/stats', { headers: bearer })).status).toBe(200);
+  });
+
+  test('/mcp without a token is 401 even before the route exists', async () => {
+    const res = await authed.request('/mcp', { method: 'POST' });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: 'Token required' });
+  });
+
+  test('accepts a token with surrounding whitespace', async () => {
+    const res = await login(' secret\n');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    const setCookie = res.headers.get('set-cookie')!;
+    expect(setCookie).toContain(`dc_session=${sessionValue('secret')}`);
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Path=/');
+    expect(setCookie).toContain('Max-Age=31536000');
+  });
+
+  test('a token in a different case is rejected', async () => {
+    vi.useFakeTimers();
+    const pending = login('SECRET');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await pending).status).toBe(401);
+  });
+
+  test('wrong token is 401 after a delay', async () => {
+    vi.useFakeTimers();
+    const pending = Promise.resolve(login('nope'));
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    const res = await pending;
+    expect(res.status).toBe(401);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(await res.json()).toEqual({ error: 'Wrong token' });
+  });
+
+  test('a page GET without auth redirects to /login; /login is open', async () => {
+    const res = await authed.request('/');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/login');
+    const page = await authed.request('/login');
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toContain('text/html');
+    expect(await page.text()).toContain('/api/session');
+  });
+
+  test('cookie authorises pages, /api/events and ranged /media', async () => {
+    const headers = { cookie: await cookie() };
+    expect((await authed.request('/api/stats', { headers })).status).toBe(200);
+    const sse = await authed.request('/api/events', { headers });
+    expect(sse.status).toBe(200);
+    expect(sse.headers.get('content-type')).toContain('text/event-stream');
+    await sse.body!.cancel();
+    const rel = await mediaFor('scroll.mp4');
+    const url = `/media/${rel}`;
+    expect((await authed.request(url)).status).toBe(401);
+    const ranged = await authed.request(url, { headers: { ...headers, Range: 'bytes=0-1' } });
+    expect(ranged.status).toBe(206);
+    expect(await ranged.text()).toBe('01');
+  });
+
+  test('a wrong cookie is refused', async () => {
+    const res = await authed.request('/api/stats', { headers: { cookie: 'dc_session=abc' } });
+    expect(res.status).toBe(401);
+  });
+
+  test('signed media link works without a cookie; expired is 403; tampered is 401', async () => {
+    const rel = await mediaFor('a.png');
+    const ok = await authed.request(signed(rel, nowS() + 60));
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toBe('0123456789');
+
+    const expired = await authed.request(signed(rel, nowS() - 10));
+    expect(expired.status).toBe(403);
+    expect(await expired.json()).toEqual({ error: 'Link expired; call get_ref again for fresh links.' });
+
+    const exp = nowS() + 60;
+    const good = signed(rel, exp);
+    expect((await authed.request(good.replace(/sig=./, 'sig=0'))).status).toBe(401);
+    expect((await authed.request(`/media/${rel}?exp=${exp}`)).status).toBe(401);
+    // A signature for one file does not open another.
+    const other = await mediaFor('b.png');
+    const sig = signMediaPath(rel, exp, 'secret');
+    expect((await authed.request(`/media/${other}?exp=${exp}&sig=${sig}`)).status).toBe(401);
+  });
+
+  test('signed links cannot be steered with .. or an encoded .. (still no traversal)', async () => {
+    await fs.writeFile(path.join(tmp, 'secret.txt'), 'secret');
+    const exp = nowS() + 60;
+    for (const rel of ['..%2fsecret.txt', '%2e%2e%2fsecret.txt']) {
+      const sig = signMediaPath('../secret.txt', exp, 'secret');
+      const res = await authed.request(`/media/${rel}?exp=${exp}&sig=${sig}`);
+      expect(res.status, rel).toBeGreaterThanOrEqual(400);
+      expect(await res.text()).not.toContain('secret');
+    }
+    const res = await authed.request('/media/..%2fsecret.txt', { headers: bearer });
+    expect(res.status).toBe(400);
+  });
+
+  test('no token configured leaves everything open', async () => {
+    const open = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => null });
+    expect((await open.request('/api/stats')).status).toBe(200);
+    expect((await open.request('/healthz')).status).toBe(200);
+    expect((await open.request('/media/0001-x/capture/nope.png')).status).toBe(404);
   });
 });
