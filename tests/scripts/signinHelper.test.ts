@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Cookie } from 'playwright';
 import {
-  TOKEN_REJECTED, fromSession, notificationScript, parseSignInLink, readConfig, runSignIn, writeConfig,
+  PROFILE_IN_USE, TOKEN_REJECTED, failureMessage, fromSession, notificationScript, parseSignInLink, readConfig, runSignIn, writeConfig,
 } from '../../scripts/signin-helper.ts';
 import type { SignInDeps } from '../../scripts/signin-helper.ts';
 import {
@@ -250,4 +250,11 @@ test('removeHelper moves the helper to the Trash and leaves other apps alone', a
   await fs.writeFile(path.join(p.app, 'Contents', 'Info.plist'), '<key>CFBundleIdentifier</key><string>com.other</string>');
   expect(await removeHelper({ paths: p, exec })).toBe(false);
   expect(await exists(p.app)).toBe(true);
+});
+
+test('a profile already in use says another sign-in window is open', () => {
+  const error = new Error('browserType.launchPersistentContext: Opening in existing browser session. This usually means that the profile is already in use by another instance of Chromium.\nCall log: …');
+  expect(failureMessage(error)).toBe(PROFILE_IN_USE);
+  expect(PROFILE_IN_USE).toMatch(/already open/);
+  expect(failureMessage(new Error('boom\nmore'))).toBe('Sign-in failed: boom');
 });

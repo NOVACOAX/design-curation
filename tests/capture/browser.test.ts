@@ -10,6 +10,7 @@ class FakePage extends EventEmitter {
   frame = { url: () => this.currentUrl };
   currentUrl = 'about:blank';
   mainFrame = () => this.frame;
+  url = () => this.currentUrl;
   /** Simulates a top-level navigation. */
   navigate(url: string) {
     this.currentUrl = url;
@@ -271,6 +272,19 @@ describe('openSignInSession', () => {
     await vi.waitFor(() => expect(ctx.cookies.mock.calls.length).toBeGreaterThan(1));
     await ctx.close(); // Cmd-Q: the context is gone before anyone can ask it
     expect((await promise).cookies).toEqual([sid]);
+  });
+
+  test('finishes when only blank tabs are left, so a stray empty window cannot hold the profile', async () => {
+    const promise = openSignInSession('https://www.instagram.com/p/abc/');
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    ctx.pageList[0]!.navigate('https://www.instagram.com/accounts/login/');
+    await ctx.newPage(); // a new tab or window that stays on about:blank, possibly off-screen
+    ctx.cookieList.push(sid);
+    await ctx.pageList[0]!.close(); // the user closes the Instagram window
+    expect(await promise).toEqual({ finalUrl: 'https://www.instagram.com/accounts/login/', cookies: [sid] });
+    expect(ctx.closed).toBe(true); // the blank window goes with it
   });
 
   test('openSignIn still resolves with just the final url', async () => {

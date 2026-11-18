@@ -20,6 +20,15 @@ export const SUPPORT_DIR = path.join(os.homedir(), 'Library', 'Application Suppo
 export const CONFIG_FILE = path.join(SUPPORT_DIR, 'signin.json');
 export const HELPER_PROFILE = path.join(SUPPORT_DIR, 'browser-profile');
 export const TOKEN_REJECTED = 'Token rejected; run pnpm run signin-helper -- --set-token';
+export const PROFILE_IN_USE =
+  'A sign-in window is already open. Finish there and close it, or quit "Google Chrome for Testing", then click Sign in again.';
+
+/** The notification for a failed sign-in: one line, with a plain explanation for the known cases. */
+export function failureMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/profile is already in use|Opening in existing browser session/i.test(message)) return PROFILE_IN_USE;
+  return `Sign-in failed: ${message.split('\n')[0]}`;
+}
 const NOTIFY_TITLE = 'Design Curation Sign-In';
 
 export type HelperConfig = { server: string; token: string };
@@ -196,7 +205,8 @@ async function main(): Promise<void> {
     process.env.DC_PROFILE_DIR = HELPER_PROFILE;
     await runSignIn(id, { cfg, fetch, notify, ...fromSession(url => openSignInSession(url)) });
   } catch (error) {
-    notify(`Sign-in failed: ${(error as Error).message}`);
+    console.error(error); // the full error and call log, for signin.log
+    notify(failureMessage(error));
     process.exitCode = 1;
   }
 }

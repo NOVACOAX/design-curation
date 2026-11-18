@@ -112,9 +112,11 @@ export async function openSignInSession(url: string, { pollMs = 1000 } = {}): Pr
           open = false;
           resolve('quit');
         });
-        // Closing the last tab ends the session on some platforms, so treat that as "done" too.
+        // Closing the last real tab means the user is done. Blank tabs don't count: a stray empty window
+        // (a new tab, or one left off-screen) would otherwise keep the helper waiting and the profile
+        // locked, so every later sign-in fails with "profile already in use".
         const checkEmpty = () => {
-          if (ctx.pages().length === 0) resolve('empty');
+          if (ctx.pages().every(p => p.url() === 'about:blank')) resolve('empty');
         };
         ctx.on('page', page => {
           track(page);
