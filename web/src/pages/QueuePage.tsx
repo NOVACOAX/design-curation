@@ -10,7 +10,7 @@ type Group = 'signin' | 'failed' | 'capturing' | 'awaiting';
 const GROUPS: { key: Group; title: string; note: string }[] = [
   { key: 'awaiting', title: 'Awaiting analysis', note: 'Captured and ready for Claude.' },
   { key: 'capturing', title: 'Capturing', note: 'These fill in by themselves.' },
-  { key: 'signin', title: 'Sign-in needed', note: 'Sign in once in the capture browser; the capture then runs again.' },
+  { key: 'signin', title: 'Sign-in needed', note: 'Sign in once on your Mac; the capture then runs again.' },
   { key: 'failed', title: 'Capture failed', note: 'Drop a screenshot or the file itself on a ref, or try the capture again.' },
 ];
 
@@ -102,7 +102,7 @@ export function QueuePage() {
                     {group.key === 'failed' && errors[card.id] && <p className="queue-item__error">{errors[card.id]}</p>}
                   </div>
                   <div className="queue-item__actions">
-                    {group.key === 'signin' && <SignInAction id={card.id} onDone={refresh} />}
+                    {group.key === 'signin' && <SignInAction id={card.id} />}
                     {group.key === 'failed' && (
                       <>
                         <AttachDrop id={card.id} onDone={refresh} compact />

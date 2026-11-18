@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { attachFile, messageFor, openSignIn, retryCapture } from '../api.ts';
+import { attachFile, messageFor, retryCapture } from '../api.ts';
 
 const ACCEPT = 'image/*,video/*,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.mp4,.mov,.webm';
 
@@ -10,33 +10,22 @@ type ActionProps = {
   onDone?: () => void;
 };
 
-/** "Open browser to sign in": the server opens a visible browser with the capture profile. */
-export function SignInAction({ id, onDone }: ActionProps) {
-  const [state, setState] = useState<'idle' | 'busy' | 'opened'>('idle');
-  const [error, setError] = useState<string | null>(null);
+/** Where to send the user for a sign-in: the Mac helper handles this link (`pnpm run install-signin-helper`). */
+export const signInLink = (id: number): string => `design-curation-signin://ref/${id}`;
 
-  const open = async () => {
-    setState('busy');
-    setError(null);
-    try {
-      await openSignIn(id);
-      setState('opened');
-      onDone?.();
-    } catch (err) {
-      setState('idle');
-      setError(messageFor(err));
-    }
-  };
-
+/**
+ * "Sign in on your Mac": opens the ref in the Design Curation Sign-In helper, which uploads the site's
+ * cookies to the server when its window closes. On a machine without the helper, nothing opens.
+ */
+export function SignInAction({ id }: { id: number }) {
   return (
     <div className="capture-action">
-      <button type="button" className="button button--ink" onClick={() => void open()} disabled={state === 'busy'}>
-        Open browser to sign in
-      </button>
-      <p className="capture-action__note" role="status">
-        {state === 'opened' && 'A browser window opened — sign in, then close it'}
+      <a className="button button--ink" href={signInLink(id)}>
+        Sign in on your Mac
+      </a>
+      <p className="capture-action__note">
+        Sign-in happens on your Mac with the Design Curation Sign-In helper. Log in, close the window, and the capture runs again.
       </p>
-      {error && <p className="form-error" role="alert">{error}</p>}
     </div>
   );
 }

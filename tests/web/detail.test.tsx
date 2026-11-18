@@ -13,7 +13,7 @@ import { minimalRef, motionRef, photoAnalysis } from '../helpers.ts';
 
 type Handler = (init: RequestInit | undefined, url: URL) => unknown;
 
-/** Replaces `fetch`. Keys are a pathname, optionally prefixed with a method ("POST /api/refs/2/signin"). */
+/** Replaces `fetch`. Keys are a pathname, optionally prefixed with a method ("POST /api/refs/2/retry"). */
 function mockFetch(routes: Record<string, Handler>) {
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://127.0.0.1:4637');
@@ -139,23 +139,20 @@ test('motion ref offers style guide copy', async () => {
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('# brief'));
 });
 
-test('signin_needed ref shows sign-in button that POSTs', async () => {
+test('SignInAction links to the helper scheme', async () => {
   const fm = minimalRef({
-    id: 5,
+    id: 7,
     title: 'Dusk Rooftop',
     category: 'photography',
     source: { kind: 'link', platform: 'instagram', url: 'https://www.instagram.com/p/abc/' },
     capture: { state: 'signin_needed', updated: '2026-11-13T09:05:00.000Z' },
   });
-  const fetchMock = mockFetch({
-    '/api/refs/5': () => detail(fm),
-    'POST /api/refs/5/signin': () => json({ ok: true }, 202),
-  });
-  renderDetail(5);
+  mockFetch({ '/api/refs/7': () => detail(fm) });
+  renderDetail(7);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Open browser to sign in' }));
-  expect(await screen.findByText('A browser window opened — sign in, then close it')).toBeInTheDocument();
-  expect(calls(fetchMock, 'POST', '/api/refs/5/signin')).toHaveLength(1);
+  const link = await screen.findByRole('link', { name: 'Sign in on your Mac' });
+  expect(link).toHaveAttribute('href', 'design-curation-signin://ref/7');
+  expect(screen.getByText(/Sign-in happens on your Mac with the Design Curation Sign-In helper/)).toBeInTheDocument();
   expect(screen.getByText(/from Instagram/)).toBeInTheDocument();
 });
 
@@ -317,7 +314,6 @@ test('queue groups refs by what they wait on', async () => {
       card(4, 'Broken', 'capture_failed', 'failed'),
     ],
     '/api/refs/4': () => detail(minimalRef({ id: 4, status: 'capture_failed', capture: { state: 'failed', error: 'HTTP 404', updated: 'x' } })),
-    'POST /api/refs/3/signin': () => json({ ok: true }, 202),
   });
   render(<MemoryRouter><QueuePage /></MemoryRouter>);
 
@@ -327,8 +323,8 @@ test('queue groups refs by what they wait on', async () => {
   expect(await screen.findByText('HTTP 404')).toBeInTheDocument();
   expect(new URL(String(fetchMock.mock.calls[0]![0]), 'http://x').searchParams.get('status')).toBe('needs_attention');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Open browser to sign in' }));
-  await waitFor(() => expect(calls(fetchMock, 'POST', '/api/refs/3/signin')).toHaveLength(1));
+  expect(screen.getByRole('link', { name: 'Sign in on your Mac' })).toHaveAttribute('href', 'design-curation-signin://ref/3');
+  expect(screen.getByText(/Sign-in happens on your Mac/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Retry capture' })).toBeInTheDocument();
 });
 

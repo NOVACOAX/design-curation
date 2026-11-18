@@ -114,7 +114,6 @@ export const updateRef = (id: number, patch: RefPatch): Promise<{ fm: RefFrontMa
 export const trashRef = (id: number): Promise<{ ok: true }> => sendJson('DELETE', refPath(id));
 export const reanalyseRef = (id: number): Promise<{ ok: true }> => sendJson('POST', refPath(id, 'reanalyse'));
 export const retryCapture = (id: number): Promise<{ ok: true }> => sendJson('POST', refPath(id, 'retry'));
-export const openSignIn = (id: number): Promise<{ ok: true }> => sendJson('POST', refPath(id, 'signin'));
 
 export function attachFile(id: number, file: File): Promise<{ ok: true }> {
   const form = new FormData();

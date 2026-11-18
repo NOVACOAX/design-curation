@@ -298,9 +298,9 @@ function StatusPanel({ fm, withNotes, onChanged }: { fm: RefFrontMatter; withNot
       <div className="status-panel status-panel--alert">
         <h2 className="status-panel__title">Sign-in needed</h2>
         <p className="status-panel__text">
-          {hostOf(fm.source.url) ?? 'This site'} only shows this post to signed-in visitors. Sign in once in the capture browser; the capture then runs again.
+          {hostOf(fm.source.url) ?? 'This site'} only shows this post to signed-in visitors.
         </p>
-        <SignInAction id={fm.id} onDone={onChanged} />
+        <SignInAction id={fm.id} />
       </div>
     );
   } else if (state === 'failed' || fm.status === 'capture_failed') {

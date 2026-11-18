@@ -34,7 +34,10 @@ class FakeContext extends EventEmitter {
     this.emit('page', page);
     return page;
   });
-  cookies = vi.fn(async () => this.cookieList);
+  cookies = vi.fn(async () => {
+    if (this.closed) throw new Error('Target page, context or browser has been closed');
+    return this.cookieList;
+  });
   addCookies = vi.fn(async (cookies: Record<string, unknown>[]) => {
     this.cookieList.push(...cookies);
   });
@@ -64,7 +67,7 @@ vi.mock('playwright', () => ({
   },
 }));
 
-const { withContext, openSignIn, exportCookies, importCookies, cookiesForHosts, ProfileBusyError, signInEvents } = await import('../../src/capture/browser.ts');
+const { withContext, openSignIn, openSignInSession, exportCookies, importCookies, cookiesForHosts, ProfileBusyError, signInEvents } = await import('../../src/capture/browser.ts');
 
 let tmp: string;
 const savedProfile = process.env.DC_PROFILE_DIR;
@@ -235,6 +238,42 @@ describe('openSignIn', () => {
   });
 
   test('resolves with the starting url when nothing navigated', async () => {
+    const promise = openSignIn('https://example.com/login');
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    await ctx.pageList[0]!.close();
+    expect(await promise).toBe('https://example.com/login');
+  });
+});
+
+describe('openSignInSession', () => {
+  const sid = { name: 'sid', value: 'v', domain: '.instagram.com', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' };
+
+  test('reads the cookies from the live window when its last tab closes, session cookies included', async () => {
+    const promise = openSignInSession('https://www.instagram.com/p/abc/');
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    ctx.pageList[0]!.navigate('https://www.instagram.com/accounts/login/');
+    ctx.cookieList.push(sid); // set by the login, after the last snapshot
+    await ctx.pageList[0]!.close();
+    expect(await promise).toEqual({ finalUrl: 'https://www.instagram.com/accounts/login/', cookies: [sid] });
+    expect(ctx.closed).toBe(true);
+  });
+
+  test('keeps the last cookies seen when the browser quits outright', async () => {
+    const promise = openSignInSession('https://www.instagram.com/p/abc/', { pollMs: 5 });
+    await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
+    const ctx = mock.contexts[0] as FakeContext;
+    await vi.waitFor(() => expect(ctx.pageList).toHaveLength(1));
+    ctx.cookieList.push(sid);
+    await vi.waitFor(() => expect(ctx.cookies.mock.calls.length).toBeGreaterThan(1));
+    await ctx.close(); // Cmd-Q: the context is gone before anyone can ask it
+    expect((await promise).cookies).toEqual([sid]);
+  });
+
+  test('openSignIn still resolves with just the final url', async () => {
     const promise = openSignIn('https://example.com/login');
     await vi.waitFor(() => expect(mock.contexts).toHaveLength(1));
     const ctx = mock.contexts[0] as FakeContext;

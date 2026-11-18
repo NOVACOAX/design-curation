@@ -358,7 +358,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
         const { state, error } = r.fm.capture;
         if (state === 'queued') return 'waiting to be captured';
         if (state === 'capturing') return 'capture in progress';
-        if (state === 'signin_needed') return 'sign-in needed (the user uses "Open browser" in the app)';
+        if (state === 'signin_needed') return 'sign-in needed (the user uses "Sign in on your Mac" in the app)';
         return `capture failed${error ? `: ${scrub(error)}` : ''}`;
       };
       lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.capture.state}: ${reason(r)}`));

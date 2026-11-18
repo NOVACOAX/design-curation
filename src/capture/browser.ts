@@ -73,26 +73,48 @@ export async function withContext<T>(
   }
 }
 
+export type SignInSession = { finalUrl: string; cookies: Cookie[] };
+
 /**
  * Opens `url` in a visible window on the shared profile; resolves when the user closes the window, with the last
- * top-level page URL seen (so a short link that redirected is known by where it ended up).
+ * top-level page URL seen (so a short link that redirected is known by where it ended up) and the window's
+ * cookies.
+ *
+ * The cookies are read from the live browser, not from the profile afterwards: on macOS, Playwright's headed
+ * Chromium and its headless shell can't decrypt each other's stored cookies (the headless one deletes them),
+ * and session cookies never survive a relaunch. Closing the last tab leaves the browser running, so the
+ * cookies are read then; if the browser quits outright, the snapshot taken every `pollMs` stands in.
  */
-export async function openSignIn(url: string): Promise<string> {
+export async function openSignInSession(url: string, { pollMs = 1000 } = {}): Promise<SignInSession> {
   return withContext(
     async ctx => {
-      let last = url;
+      let finalUrl = url;
+      let cookies: Cookie[] = [];
+      let open = true;
+      const snapshot = async () => {
+        if (!open) return;
+        try {
+          const now = await ctx.cookies();
+          if (open) cookies = now;
+        } catch {
+          // The browser went away mid-read; keep the last snapshot.
+        }
+      };
       const track = (page: Page) => {
         page.on('framenavigated', frame => {
           if (frame !== page.mainFrame()) return;
           const next = frame.url();
-          if (next && next !== 'about:blank') last = next;
+          if (next && next !== 'about:blank') finalUrl = next;
         });
       };
-      const closed = new Promise<void>(resolve => {
-        ctx.on('close', () => resolve());
+      const closed = new Promise<'quit' | 'empty'>(resolve => {
+        ctx.on('close', () => {
+          open = false;
+          resolve('quit');
+        });
         // Closing the last tab ends the session on some platforms, so treat that as "done" too.
         const checkEmpty = () => {
-          if (ctx.pages().length === 0) resolve();
+          if (ctx.pages().length === 0) resolve('empty');
         };
         ctx.on('page', page => {
           track(page);
@@ -103,14 +125,26 @@ export async function openSignIn(url: string): Promise<string> {
           page.on('close', checkEmpty);
         }
       });
-      const page = ctx.pages()[0] ?? (await ctx.newPage());
-      // A failed navigation still leaves the window open so the user can type the address themselves.
-      await page.goto(url).catch(() => undefined);
-      await closed;
-      return last;
+      const poll = setInterval(() => void snapshot(), pollMs);
+      try {
+        await snapshot();
+        const page = ctx.pages()[0] ?? (await ctx.newPage());
+        // A failed navigation still leaves the window open so the user can type the address themselves.
+        await page.goto(url).catch(() => undefined);
+        if ((await closed) === 'empty') await snapshot();
+      } finally {
+        clearInterval(poll);
+        open = false;
+      }
+      return { finalUrl, cookies };
     },
     { headed: true },
   );
+}
+
+/** `openSignInSession`, for callers that only need where the window ended up. */
+export async function openSignIn(url: string): Promise<string> {
+  return (await openSignInSession(url)).finalUrl;
 }
 
 // ---------------------------------------------------------------------------
