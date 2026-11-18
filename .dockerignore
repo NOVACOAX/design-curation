@@ -1,0 +1,10 @@
+node_modules
+library
+browser-profile
+web/dist
+.git
+.superpowers
+.serena
+.impeccable
+deploy/server.env
+**/.DS_Store

@@ -1,0 +1,46 @@
+# Design Curation on CasaOS (my-server).
+# `pnpm run deploy` fills in the token and public URL placeholders below and writes the result to
+# /DATA/AppData/design-curation/docker-compose.yml (mode 600). Don't commit a filled copy.
+name: design-curation
+
+services:
+  design-curation:
+    image: design-curation:local
+    pull_policy: never          # built on the server by `pnpm run deploy`, never pulled
+    container_name: design-curation
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "4637:4637"
+    volumes:
+      - /DATA/AppData/design-curation:/data
+    environment:
+      DC_HOST: 0.0.0.0
+      DC_LIBRARY_DIR: /data/library
+      DC_PROFILE_DIR: /data/browser-profile
+      DC_TOKEN: __DC_TOKEN__
+      DC_PUBLIC_URL: __PUBLIC_URL__
+      TZ: UTC
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4637/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 2g
+
+x-casaos:
+  architectures:
+    - amd64
+  main: design-curation
+  category: Utilities
+  title:
+    en_us: Design Curation
+  tagline:
+    en_us: Private library of design references
+  description:
+    en_us: Imports design references, captures their media, and serves them to Claude Code over MCP.
+  icon: http://192.168.1.50:4637/icons/icon-512.png
+  port_map: "4637"
+  scheme: http
+  index: /
