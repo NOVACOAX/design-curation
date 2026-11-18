@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { Analysis, RefFrontMatter } from '../../src/core/schema.ts';
 import type { FamilyWithMembers } from '../../src/core/families.ts';
 import type { RefDetail } from '../../web/src/api.ts';
+import { navigation } from '../../web/src/api.ts';
 import { FamilyPage } from '../../web/src/pages/FamilyPage.tsx';
 import { QueuePage } from '../../web/src/pages/QueuePage.tsx';
 import { RefDetailPage } from '../../web/src/pages/RefDetailPage.tsx';
@@ -92,6 +93,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete (window as { isSecureContext?: boolean }).isSecureContext;
+  delete (document as { execCommand?: unknown }).execCommand;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -154,6 +158,51 @@ test('SignInAction links to the helper scheme', async () => {
   expect(link).toHaveAttribute('href', 'design-curation-signin://ref/7');
   expect(screen.getByText(/Sign-in happens on your Mac with the Design Curation Sign-In helper/)).toBeInTheDocument();
   expect(screen.getByText(/from Instagram/)).toBeInTheDocument();
+});
+
+/** Plain http on the LAN: no clipboard API, only the old copy command. */
+function insecureContext(copyWorks: boolean) {
+  Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+  const execCommand = vi.fn((command: string) => command === 'copy' && copyWorks);
+  Object.defineProperty(document, 'execCommand', { value: execCommand, configurable: true });
+  return execCommand;
+}
+
+test('Copy brief falls back when not a secure context', async () => {
+  const fm = motionRef().fm;
+  mockFetch({ '/api/refs/7': () => detail(fm), '/api/refs/7/brief': () => ({ markdown: '# brief' }) });
+  const execCommand = insecureContext(true);
+  renderDetail(7);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy brief' }));
+  expect(await screen.findByText('Brief copied')).toBeInTheDocument();
+  expect(execCommand).toHaveBeenCalledWith('copy');
+  expect(writeText).not.toHaveBeenCalled();
+  expect(document.querySelector('textarea')).toBeNull(); // the hidden helper is cleaned up
+});
+
+test('Copy brief shows the text when copying fails', async () => {
+  const fm = motionRef().fm;
+  mockFetch({ '/api/refs/7': () => detail(fm), '/api/refs/7/brief': () => ({ markdown: '# brief\n\nWarm light.' }) });
+  insecureContext(false);
+  renderDetail(7);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy brief' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Copy the brief' });
+  const box = within(dialog).getByRole('textbox') as HTMLTextAreaElement;
+  expect(box.value).toBe('# brief\n\nWarm light.');
+  await waitFor(() => expect([box.selectionStart, box.selectionEnd]).toEqual([0, box.value.length]));
+  expect(screen.queryByText('Brief copied')).not.toBeInTheDocument();
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+test('a 401 sends the browser to /login', async () => {
+  const toLogin = vi.spyOn(navigation, 'toLogin').mockImplementation(() => undefined);
+  mockFetch({ '/api/refs/2': () => json({ error: 'Sign in first' }, 401) });
+  renderDetail(2);
+  await waitFor(() => expect(toLogin).toHaveBeenCalledTimes(1));
 });
 
 test('pending ref tells you to say analyse new refs', async () => {

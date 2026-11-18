@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import {
   extractFrames,
   makeThumb,
+  heicCommand,
   normalizeUpload,
   probe,
   sha256File,
@@ -229,7 +230,7 @@ describe('normalizeUpload', () => {
     expect(await normalizeUpload(f)).toBe(f);
   });
 
-  test('converts HEIC to a sibling JPEG via sips', async () => {
+  test.skipIf(process.platform !== 'darwin')('converts HEIC to a sibling JPEG via sips', async () => {
     const src = path.join(work, 'photo.png');
     await sharp({ create: { width: 64, height: 48, channels: 3, background: '#336699' } }).png().toFile(src);
     const heic = path.join(work, 'photo.HEIC');
@@ -240,6 +241,12 @@ describe('normalizeUpload', () => {
     expect(meta.format).toBe('jpeg');
     expect([meta.width, meta.height]).toEqual([64, 48]);
   });
+});
+
+test('heicCommand picks sips on darwin and heif-convert elsewhere', () => {
+  expect(heicCommand('/l/a.heic', '/l/a.jpg', 'darwin')).toEqual(['/usr/bin/sips', ['-s', 'format', 'jpeg', '/l/a.heic', '--out', '/l/a.jpg']]);
+  expect(heicCommand('/l/a.heic', '/l/a.jpg', 'linux')).toEqual(['heif-convert', ['-q', '92', '/l/a.heic', '/l/a.jpg']]);
+  expect(heicCommand('/l/a.heic', '/l/a.jpg')[0]).toBe(process.platform === 'darwin' ? '/usr/bin/sips' : 'heif-convert');
 });
 
 describe('sha256File', () => {

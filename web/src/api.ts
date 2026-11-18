@@ -51,8 +51,15 @@ export class ApiError extends Error {
 export const messageFor = (error: unknown): string =>
   error instanceof ApiError ? error.message : "Couldn't reach the library server.";
 
+/** Leaving the app. An object so tests can watch it: jsdom's `location.assign` can't be spied on. */
+export const navigation = {
+  toLogin: (): void => window.location.assign('/login'),
+};
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
+  // The session cookie is missing or stale (the token changed): sign in again.
+  if (res.status === 401) navigation.toLogin();
   const body = await res.json().catch(() => null) as unknown;
   if (!res.ok) {
     const message = (body as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`;
@@ -103,6 +110,7 @@ export async function createRef(input: NewRef): Promise<CreateResult> {
   }
   if (input.force) form.set('force', '1');
   const res = await fetch('/api/refs', { method: 'POST', body: form });
+  if (res.status === 401) navigation.toLogin();
   const body = await res.json().catch(() => null) as { id?: number; duplicateOf?: number; error?: string } | null;
   if (res.status === 409 && typeof body?.duplicateOf === 'number') return { created: false, duplicateOf: body.duplicateOf };
   if (!res.ok || typeof body?.id !== 'number') throw new ApiError(res.status, body?.error ?? `${res.status} ${res.statusText}`);

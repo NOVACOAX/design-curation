@@ -316,11 +316,18 @@ export async function sliceTall(file: string, sliceHeight = 1600, max = 4): Prom
   return slices;
 }
 
-/** HEIC/HEIF uploads become a sibling .jpg (via macOS sips); everything else passes through. */
+/** How to turn a HEIC into a JPEG here: sips on macOS, libheif's heif-convert elsewhere (the server image). */
+export function heicCommand(file: string, out: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
+  return platform === 'darwin'
+    ? ['/usr/bin/sips', ['-s', 'format', 'jpeg', file, '--out', out]]
+    : ['heif-convert', ['-q', '92', file, out]];
+}
+
+/** HEIC/HEIF uploads become a sibling .jpg; everything else passes through. */
 export async function normalizeUpload(file: string): Promise<string> {
   if (!/\.(heic|heif)$/i.test(file)) return file;
   const out = file.replace(/\.(heic|heif)$/i, '.jpg');
-  await run('/usr/bin/sips', ['-s', 'format', 'jpeg', file, '--out', out]);
+  await run(...heicCommand(file, out));
   return out;
 }
 

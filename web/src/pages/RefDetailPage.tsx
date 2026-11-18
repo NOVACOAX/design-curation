@@ -7,10 +7,12 @@ import {
 import type { FamilyWithMembers, LibraryEvent, RefDetail, RefFrontMatter, RefPatch } from '../api.ts';
 import { AttachDrop, RetryAction, SignInAction } from '../components/CaptureActions.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { ManualCopyDialog } from '../components/ManualCopyDialog.tsx';
 import { RefEditForm } from '../components/RefEditForm.tsx';
 import { RefMedia } from '../components/RefMedia.tsx';
 import { TagEditor } from '../components/TagEditor.tsx';
 import { SectionsFor } from '../sections/SectionsFor.tsx';
+import { copyText } from '../clipboard.ts';
 
 type Props = { families: FamilyWithMembers[] };
 
@@ -80,6 +82,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
   const [trashing, setTrashing] = useState(false);
   const [trashError, setTrashError] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ text: string; button?: 'brief' | 'style-guide' } | null>(null);
+  const [manualCopy, setManualCopy] = useState<{ title: string; text: string } | null>(null);
 
   // Only the newest request may land, so a slow early response can't overwrite a newer one.
   const latest = useRef(0);
@@ -149,11 +152,10 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
       setFlash({ text: messageFor(error) });
       return;
     }
-    try {
-      await navigator.clipboard.writeText(markdown);
+    if ((await copyText(markdown)) === 'copied') {
       setFlash({ text: format === 'brief' ? 'Brief copied' : 'Style guide copied', button: format });
-    } catch {
-      setFlash({ text: 'The browser blocked the clipboard. Click the window, then try again.' });
+    } else {
+      setManualCopy({ title: format === 'brief' ? 'Copy the brief' : 'Copy the style guide', text: markdown });
     }
   };
 
@@ -272,6 +274,10 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
       {fm.status !== 'analysed' && <StatusPanel fm={fm} withNotes={!hasAnalysis} onChanged={() => void load()} />}
       {/* A ref marked for re-analysis keeps its last breakdown until the new one is saved. */}
       {hasAnalysis && <SectionsFor fm={fm} />}
+
+      {manualCopy && (
+        <ManualCopyDialog title={manualCopy.title} text={manualCopy.text} onClose={() => setManualCopy(null)} />
+      )}
 
       {confirming && (
         <ConfirmDialog
