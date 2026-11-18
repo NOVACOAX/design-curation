@@ -128,7 +128,7 @@ If a capture still fails (a deleted post, a site that keeps its login outside co
 | `pnpm run reindex` | You edited `ref.md` files by hand and search looks out of date. The server also reindexes when it starts |
 | `pnpm run uninstall-mcp` | Remove the MCP server from Claude Code. Your library is untouched |
 | `pnpm test` | Run the tests |
-| `pnpm run test:smoke` | Try real captures (needs the network). On the server: `ssh my-server docker exec design-curation node node_modules/vitest/vitest.mjs run --project smoke` |
+| `pnpm run test:smoke` | Try real captures (needs the network). On the server: `ssh my-server docker exec -e DC_PROFILE_DIR=/tmp/smoke-profile design-curation node node_modules/vitest/vitest.mjs run --project smoke --configLoader runner` |
 
 Server logs: `ssh my-server docker logs design-curation`.
 
