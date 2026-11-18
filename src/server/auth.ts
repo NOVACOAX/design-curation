@@ -67,6 +67,8 @@ export function authMiddleware(getToken: () => string | null): MiddlewareHandler
     const { pathname } = new URL(c.req.url);
     const method = c.req.method;
     if (method === 'GET' && pathname === '/healthz') return c.json({ ok: true });
+    // Browsers and the dashboard fetch the manifest and icons without credentials.
+    if (method === 'GET' && (pathname === '/manifest.webmanifest' || pathname.startsWith('/icons/'))) return next();
     if ((method === 'GET' && pathname === '/login') || (method === 'POST' && pathname === '/api/session')) return next();
 
     const isMedia = pathname.startsWith('/media/');

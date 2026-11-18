@@ -26,7 +26,7 @@ beforeEach(async () => {
   queue = { enqueue: vi.fn(), retry: vi.fn(), emit: vi.fn() };
   openSignIn = vi.fn(async (_url: string) => undefined);
   events = new EventHub();
-  app = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir });
+  app = createApp({ queue: queue as unknown as CaptureQueue, events, openSignIn, webDir, token: () => null });
 });
 afterEach(async () => {
   closeIndex();
@@ -613,7 +613,10 @@ describe('token auth', () => {
 
     const exp = nowS() + 60;
     const good = signed(rel, exp);
-    expect((await authed.request(good.replace(/sig=./, 'sig=0'))).status).toBe(401);
+    // Flip the first signature digit, so the link always changes whatever the clock says.
+    const flipped = good.replace(/sig=([0-9a-f])/, (_m, d: string) => `sig=${d === '0' ? '1' : '0'}`);
+    expect(flipped).not.toBe(good);
+    expect((await authed.request(flipped)).status).toBe(401);
     expect((await authed.request(`/media/${rel}?exp=${exp}`)).status).toBe(401);
     // A signature for one file does not open another.
     const other = await mediaFor('b.png');
@@ -627,11 +630,35 @@ describe('token auth', () => {
     for (const rel of ['..%2fsecret.txt', '%2e%2e%2fsecret.txt']) {
       const sig = signMediaPath('../secret.txt', exp, 'secret');
       const res = await authed.request(`/media/${rel}?exp=${exp}&sig=${sig}`);
-      expect(res.status, rel).toBeGreaterThanOrEqual(400);
+      expect(res.status, rel).toBe(400);
       expect(await res.text()).not.toContain('secret');
     }
     const res = await authed.request('/media/..%2fsecret.txt', { headers: bearer });
     expect(res.status).toBe(400);
+  });
+
+  test('media traversal is still blocked with auth on', async () => {
+    await fs.writeFile(path.join(tmp, 'secret.txt'), 'secret');
+    const urls = ['/media/..%2f..%2fetc/passwd', '/media/%2e%2e%2fsecret.txt', '/media/0001-x/..%5c..%5csecret.txt', '/media/a%00b'];
+    const headers = { cookie: await cookie() };
+    for (const url of urls) {
+      expect((await authed.request(url, { headers: bearer })).status, `bearer ${url}`).toBe(400);
+      expect((await authed.request(url, { headers })).status, `cookie ${url}`).toBe(400);
+      expect((await authed.request(url)).status, `anonymous ${url}`).toBe(401);
+    }
+    expect((await authed.request('/media/0001-x/capture/nope.png', { headers })).status).toBe(404);
+    expect((await authed.request('/media/%E0%A4%A', { headers })).status).toBe(400);
+  });
+
+  test('manifest and icons are open without credentials', async () => {
+    for (const url of ['/manifest.webmanifest', '/icons/icon-512.png']) {
+      const res = await authed.request(url);
+      expect(res.status, url).not.toBe(302);
+      expect(res.status, url).not.toBe(401);
+    }
+    // Only those two prefixes: other pages and POSTs still need auth.
+    expect((await authed.request('/icons-x')).status).toBe(302);
+    expect((await authed.request('/icons/icon-512.png', { method: 'POST' })).status).toBe(401);
   });
 
   test('no token configured leaves everything open', async () => {
