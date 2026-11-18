@@ -9,7 +9,9 @@ import { closeIndex } from '../../src/core/searchIndex.ts';
 import { proposeFamily } from '../../src/core/families.ts';
 import { createRef, readRef, writeRef, refFiles } from '../../src/core/refStore.ts';
 import type { Ref } from '../../src/core/refStore.ts';
+import { makeLinker } from '../../src/mcp/links.ts';
 import { createMcpServer } from '../../src/mcp/server.ts';
+import { verifyMediaSignature } from '../../src/server/auth.ts';
 import { photoAnalysis, webAnalysis } from '../helpers.ts';
 
 let tmp: string;
@@ -22,7 +24,7 @@ beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-mcp-'));
   process.env.DC_LIBRARY_DIR = tmp;
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createMcpServer().connect(serverSide);
+  await createMcpServer({ link: makeLinker('http://test:1', 'k', () => 0) }).connect(serverSide);
   client = new Client({ name: 'test', version: '0' });
   await client.connect(clientSide);
 });
@@ -89,7 +91,7 @@ test('lists all tools with descriptions', async () => {
   expect(tools.every(t => (t.description ?? '').length > 30)).toBe(true);
 });
 
-test('get_ref returns markdown, paths and at least one image', async () => {
+test('get_ref returns markdown, download links and at least one image', async () => {
   await webFixture();
   const r = await call('get_ref', { ref: 'stillpage' });
   expect(r.content[0].text).toMatch('/capture/desktop.png');
@@ -99,6 +101,17 @@ test('get_ref returns markdown, paths and at least one image', async () => {
   const meta = await sharp(Buffer.from(images[0].data!, 'base64')).metadata();
   expect(meta.format).toBe('jpeg');
   expect(Math.max(meta.width!, meta.height!)).toBeLessThanOrEqual(1568);
+});
+
+test('get_ref lists download links, not paths', async () => {
+  await webFixture();
+  const text = textOf(await call('get_ref', { ref: 'stillpage', include_media: false }));
+  expect(text).toMatch('## Files (download links, valid 7 days)');
+  expect(text).toMatch('Download with curl -o <name> "<link>" when a file is needed locally.');
+  expect(text).toMatch(/http:\/\/test:1\/media\/0001-stillpage\/capture\/desktop\.png\?exp=604800&sig=[0-9a-f]{64}/);
+  expect(text).toMatch(/http:\/\/test:1\/media\/0001-stillpage\/ref\.md\?exp=/);
+  expect(text).not.toContain(tmp);
+  expect(text).not.toMatch(/Ref folder|absolute path/);
 });
 
 test('get_ref finds a ref by id or title, honours include_media, and reports a miss as a tool error', async () => {
@@ -150,7 +163,8 @@ test('get_ref for motion notes style-guide, the video path, a contact sheet and 
   await motionFixture();
   const r = await call('get_ref', { ref: 'pause-film' });
   expect(textOf(r)).toMatch(/format "style-guide"/);
-  expect(textOf(r)).toMatch(/Original video: .*\/source\/pause\.mp4/);
+  expect(textOf(r)).toMatch(/Original video: http:\/\/test:1\/media\/0001-pause-film\/source\/pause\.mp4\?exp=/);
+  expect(textOf(r)).not.toContain(tmp);
   expect(imagesOf(r)).toHaveLength(3);
 });
 
@@ -336,6 +350,36 @@ test('get_brief renders refs and reports style-guide misuse as a tool error', as
   const bad = await call('get_brief', { refs: ['stillpage'], format: 'style-guide' });
   expect(bad.isError).toBe(true);
   expect((await call('get_brief', { refs: ['404'] })).isError).toBe(true);
+});
+
+test('get_brief style-guide adds a dated video link', async () => {
+  await motionFixture();
+  const r = textOf(await call('get_brief', { refs: ['pause-film'], format: 'style-guide' }));
+  expect(r).toMatch(/Original video for #\d+ \(valid until 1970-01-08\): http:\/\/test:1\/media\/.*pause\.mp4\?exp=/);
+  expect(r).toMatch(/\*\*Original video:\*\* ref #\d+/);
+  expect(r).not.toContain(tmp);
+});
+
+test('get_brief plain brief carries no links', async () => {
+  await webFixture();
+  expect(textOf(await call('get_brief', { refs: ['1'] }))).not.toMatch('/media/');
+});
+
+test('get_ref_for_analysis prints no server paths', async () => {
+  await webFixture();
+  const r = textOf(await call('get_ref_for_analysis', { ref: 'stillpage' }));
+  expect(r).not.toContain(tmp);
+});
+
+test('link for a file with spaces verifies', async () => {
+  const ref = await makeRef({ category: 'motion', title: 'Clip film', source: { kind: 'upload', platform: 'upload', file_name: 'my clip.mov' } });
+  await fs.writeFile(path.join(refFiles(ref).source, 'my clip.mov'), 'x');
+  const text = textOf(await call('get_ref', { ref: 'clip-film', include_media: false }));
+  const m = /(http:\/\/test:1\/media\/\S*my%20clip\.mov)\?exp=(\d+)&sig=([0-9a-f]{64})/.exec(text);
+  expect(m).not.toBeNull();
+  const rel = decodeURIComponent(new URL(m![1]).pathname.slice('/media/'.length));
+  expect(rel).toBe(`${path.basename(ref.dir)}/source/my clip.mov`);
+  expect(verifyMediaSignature(rel, m![2], m![3], 'k', 0)).toBe('ok');
 });
 
 test('photography analysis round-trips through save_analysis', async () => {

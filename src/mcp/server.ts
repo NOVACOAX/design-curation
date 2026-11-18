@@ -6,8 +6,9 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { AnalysisValidationError, markForReanalysis, saveAnalysis, updateRefBreakdown } from '../core/analysis.ts';
 import type { BreakdownPatch } from '../core/analysis.ts';
-import { renderBrief } from '../core/brief.ts';
+import { originalVideo, renderBrief } from '../core/brief.ts';
 import { CATEGORIES, CATEGORY_LABELS } from '../core/categories.ts';
+import { authToken, paths } from '../core/config.ts';
 import { FamilyNotFoundError, listFamilies, mergeFamilies, readFamily, renameFamily, updateFamily } from '../core/families.ts';
 import { loadGuide } from '../core/guide/loadGuide.ts';
 import { RefNotFoundError, listRefs, readRef, refFiles, renderBody } from '../core/refStore.ts';
@@ -16,6 +17,8 @@ import type { Family } from '../core/schema.ts';
 import { counts, searchRefs } from '../core/searchIndex.ts';
 import type { RefCard } from '../core/searchIndex.ts';
 import { sliceTall, toModelJpeg } from '../capture/media.ts';
+import { makeLinker } from './links.ts';
+import type { Linker } from './links.ts';
 import type { FramesManifest } from '../capture/media.ts';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.tif', '.tiff']);
@@ -32,6 +35,12 @@ type Pic = { label: string; load: () => Promise<Buffer> };
 const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] });
 const fail = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }], isError: true });
 
+/** Server filesystem paths never reach the client: the library and profile folders are masked. */
+function scrub(message: string): string {
+  const { library, profile } = paths();
+  return message.split(library).join('<library>').split(profile).join('<profile>');
+}
+
 /** Domain errors become a one-line tool error; nothing here ever surfaces as a protocol error. */
 function guarded<A>(handler: (args: A) => Promise<CallToolResult>): (args: A) => Promise<CallToolResult> {
   return async args => {
@@ -42,7 +51,7 @@ function guarded<A>(handler: (args: A) => Promise<CallToolResult>): (args: A) =>
       if (error instanceof RefNotFoundError) return fail(`No ref matches "${error.idOrSlug}"`);
       if (error instanceof FamilyNotFoundError) return fail(error.message);
       const message = error instanceof Error ? error.message : String(error);
-      return fail(message.split('\n')[0] || 'Unexpected error');
+      return fail(scrub(message.split('\n')[0] || 'Unexpected error'));
     }
   };
 }
@@ -184,18 +193,20 @@ async function renderPics(pics: Pic[]): Promise<{ images: Content; skipped: stri
   return { images, skipped };
 }
 
-async function pathsBlock(ref: Ref): Promise<string> {
+async function pathsBlock(ref: Ref, link: Linker): Promise<string> {
   const { source, capture, frames } = refFiles(ref);
-  const lines = [`Ref folder: ${ref.dir}`, `ref.md: ${path.join(ref.dir, 'ref.md')}`];
+  const lines = [
+    'Download with curl -o <name> "<link>" when a file is needed locally.',
+    `ref.md: ${link(path.join(ref.dir, 'ref.md'))}`,
+  ];
   const group = async (title: string, files: string[]) => {
-    if (files.length) lines.push(`${title}:`, ...files.map(f => `- ${f}`));
+    if (files.length) lines.push(`${title}:`, ...files.map(f => `- ${link(f)}`));
   };
   await group('Source files', await filesIn(source));
   await group('Capture files', await filesIn(capture));
-  const frameFiles = await filesIn(frames);
-  if (frameFiles.length) lines.push(`Frames folder (${frameFiles.length} files): ${frames}`);
+  await group('Frames', await filesIn(frames));
   const scroll = path.join(capture, 'scroll.mp4');
-  if (await exists(scroll)) lines.push(`Scroll recording: ${scroll}`);
+  if (await exists(scroll)) lines.push(`Scroll recording: ${link(scroll)}`);
   return lines.join('\n');
 }
 
@@ -225,7 +236,10 @@ const ANALYSE_PROMPT = `Analyse the new refs in the Design Curation library.
 3. When every ref is saved, call \`review_families\`.
 4. Report to the user: which refs you analysed, any family changes (new, revised), and merge suggestions. Only suggest merges or renames; \`merge_families\` and \`rename_family\` run only after the user confirms in chat.`;
 
-export function createMcpServer(): McpServer {
+const LOCAL_BASE = 'http://127.0.0.1:4637';
+
+export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
+  const link = opts.link ?? makeLinker(LOCAL_BASE, authToken());
   const server = new McpServer({ name: 'design-curation', version: '0.1.0' });
 
   server.registerTool('search_refs', {
@@ -246,7 +260,7 @@ export function createMcpServer(): McpServer {
 
   server.registerTool('get_ref', {
     description:
-      "Open one design ref: its full breakdown, absolute file paths and up to 4 key images. Use before building anything 'in the style of' a ref. `ref` is an id, slug or title. Photography refs include their Lightroom settings; Motion Graphics refs include the original video path.",
+      "Open one design ref: its full breakdown, download links (valid 7 days) and up to 4 key images. Use before building anything 'in the style of' a ref. `ref` is an id, slug or title. Photography refs include their Lightroom settings; Motion Graphics refs include the original video link.",
     inputSchema: {
       ref: z.string().describe('Id, slug or title'),
       include_media: z.boolean().default(true),
@@ -254,7 +268,7 @@ export function createMcpServer(): McpServer {
     annotations: readOnly,
   }, guarded(async ({ ref: input, include_media }) => {
     const ref = await findRef(input, { allowTitleSearch: true });
-    const parts = [renderBody(ref.fm).trim(), '## Files (absolute paths)', await pathsBlock(ref)];
+    const parts = [renderBody(ref.fm).trim(), '## Files (download links, valid 7 days)', await pathsBlock(ref, link)];
     if (ref.fm.category === 'photography' && ref.fm.tool_settings?.lightroom) {
       parts.push('## Lightroom settings (estimated; merge into a style.json base)', '```json', JSON.stringify(ref.fm.tool_settings.lightroom, null, 2), '```');
     }
@@ -263,7 +277,7 @@ export function createMcpServer(): McpServer {
       parts.push(
         '## Motion Graphics',
         'Call get_brief with format "style-guide" for this ref in the docs/style_guide.md outline, ready to save into a project and fill in its own brand column.',
-        video ? `Original video: ${video}` : 'Original video: not in source/ (check the Files list).',
+        video ? `Original video: ${link(video)}` : 'Original video: not in source/ (check the Files list).',
       );
     }
     if (!include_media) return text(parts.join('\n\n'));
@@ -292,7 +306,18 @@ export function createMcpServer(): McpServer {
   }, guarded(async ({ refs, format }) => {
     const found: Ref[] = [];
     for (const input of refs) found.push(await findRef(input, { allowTitleSearch: true }));
-    return text(renderBrief(found, format));
+    const brief = renderBrief(found, format);
+    if (format !== 'style-guide') return text(brief);
+    const videos: string[] = [];
+    for (const ref of found) {
+      const file = originalVideo(ref.fm, ref.dir);
+      if (!file) continue;
+      const url = link(file);
+      const exp = Number(new URL(url).searchParams.get('exp'));
+      const until = Number.isFinite(exp) && exp > 0 ? new Date(exp * 1000).toISOString().slice(0, 10) : undefined;
+      videos.push(`Original video for #${ref.fm.id}${until ? ` (valid until ${until})` : ''}: ${url}`);
+    }
+    return text(videos.length ? `${brief}\n${videos.join('\n')}\n` : brief);
   }));
 
   server.registerTool('list_families', {
@@ -338,7 +363,7 @@ export function createMcpServer(): McpServer {
       };
       lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.capture.state}: ${reason(r)}`));
     }
-    if (errors.length) lines.push('', 'Unreadable ref folders (skipped):', ...errors.map(e => `${e.dir}: ${e.message}`));
+    if (errors.length) lines.push('', 'Unreadable ref folders (skipped):', ...errors.map(e => `${path.basename(e.dir)}: ${scrub(e.message)}`));
     return text(lines.join('\n'));
   }));
 
@@ -364,7 +389,7 @@ export function createMcpServer(): McpServer {
         source: ref.fm.source, capture: ref.fm.capture, user_notes: ref.fm.user_notes, locked_fields: ref.fm.locked_fields,
       };
       parts.push(await loadGuide(ref.fm.category));
-      parts.push('## Source metadata', '```json', JSON.stringify(meta, null, 2), '```');
+      parts.push('## Source metadata', '```json', scrub(JSON.stringify(meta, null, 2)), '```');
       try {
         parts.push('## capture/styles.json', '```json', (await fs.readFile(path.join(capture, 'styles.json'), 'utf8')).trim(), '```');
       } catch { /* no styles for this ref */ }

@@ -18,4 +18,4 @@ Sections (all required), in the order of the outline:
 10. `output`: resolution, fps, duration. Good: "1920x1080, 30fps, 33s".
 
 Also fill `fonts` and `direction_web_app`.
-Tool settings: none for Motion Graphics. The original video path is exposed, so the ref can be rebuilt with `/reverse-any-video`.
+Tool settings: none for Motion Graphics. The original video is available as a download link through get_ref, so the ref can be rebuilt with `/reverse-any-video`.

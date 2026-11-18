@@ -9,11 +9,12 @@ import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import { markForReanalysis } from '../core/analysis.ts';
 import { renderBrief } from '../core/brief.ts';
 import { CATEGORIES } from '../core/categories.ts';
-import { REPO_ROOT, authToken, paths } from '../core/config.ts';
+import { REPO_ROOT, authToken, paths, publicUrl } from '../core/config.ts';
 import { FamilyNotFoundError, acceptFamily, listFamilies, mergeFamilies, readFamily, renameFamily } from '../core/families.ts';
 import {
   RefNotFoundError, createRef, editRef, findDuplicate, readRef, refFiles, renderBody, trashRef,
@@ -23,6 +24,8 @@ import { CategoryEnum } from '../core/schema.ts';
 import type { Source } from '../core/schema.ts';
 import { counts, searchRefs } from '../core/searchIndex.ts';
 import type { SearchQuery } from '../core/searchIndex.ts';
+import { makeLinker } from '../mcp/links.ts';
+import { createMcpServer } from '../mcp/server.ts';
 import { attachFileToRef } from '../capture/pipeline.ts';
 import type { CaptureQueue } from '../capture/pipeline.ts';
 import { detectSource } from '../capture/detect.ts';
@@ -549,6 +552,15 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   // --- Web UI -------------------------------------------------------------------
+
+  // --- MCP over HTTP ------------------------------------------------------------
+  // Stateless: a fresh server and transport per request. Auth already ran in the middleware above.
+  app.all('/mcp', async c => {
+    const server = createMcpServer({ link: makeLinker(publicUrl() ?? new URL(c.req.url).origin, getToken()) });
+    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    await server.connect(transport);
+    return transport.handleRequest(c.req.raw);
+  });
 
   app.all('/api/*', c => c.json({ error: 'Not found' }, 404));
 

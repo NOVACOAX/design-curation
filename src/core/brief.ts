@@ -137,7 +137,7 @@ function brief(refs: Ref[]): string {
 }
 
 /** The ref's own named file if present, else the first downloaded `source/video.*` (mp4, mov, webm). */
-function originalVideo(fm: RefFrontMatter, dir: string): string | undefined {
+export function originalVideo(fm: RefFrontMatter, dir: string): string | undefined {
   const sourceDir = path.join(dir, 'source');
   if (fm.source.file_name && existsSync(path.join(sourceDir, fm.source.file_name))) {
     return path.join(sourceDir, fm.source.file_name);
@@ -164,7 +164,7 @@ function styleGuide({ fm, dir }: Ref): string {
     '',
   );
   const video = originalVideo(fm, dir);
-  if (video) lines.push(`**Original video:** \`${video}\``, '');
+  if (video) lines.push(`**Original video:** ref #${fm.id} \`${fm.slug}\`. Call \`get_ref\` for a download link.`, '');
   lines.push('---', '');
   lines.push('## 1. The look in one line', '', ...(fm.idea ? [fm.idea, ''] : []), ...(s.look?.length ? [...bullets(s.look), ''] : []));
   lines.push('## 2. Palette (hex)', '');
