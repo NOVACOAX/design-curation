@@ -18,7 +18,10 @@
     "uninstall-mcp": "node scripts/uninstall-mcp.ts",
     "install-launcher": "node --disable-warning=ExperimentalWarning scripts/launcher.ts",
     "signin-helper": "node --disable-warning=ExperimentalWarning scripts/signin-helper.ts",
-    "install-signin-helper": "node --disable-warning=ExperimentalWarning scripts/install-signin-helper.ts"
+    "install-signin-helper": "node --disable-warning=ExperimentalWarning scripts/install-signin-helper.ts",
+    "deploy": "node --disable-warning=ExperimentalWarning scripts/deploy.ts",
+    "migrate-library": "node --disable-warning=ExperimentalWarning scripts/migrate-library.ts",
+    "register-mcp": "node --disable-warning=ExperimentalWarning scripts/register-mcp.ts"
   },
   "dependencies": {
     "@fontsource/instrument-serif": "^5.3.0",

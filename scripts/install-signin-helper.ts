@@ -11,6 +11,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { REPO_ROOT } from '../src/core/config.ts';
 import type { Exec } from './setup.ts';
+import { shQuote } from './shell.ts';
+
+export { shQuote };
 import { CONFIG_FILE, SCHEME, promptConfig, readConfig } from './signin-helper.ts';
 
 export const HELPER_ID = 'local.design-curation.signin';
@@ -31,9 +34,6 @@ export function helperPaths(home: string = os.homedir(), appsDir = '/Application
     trash: path.join(home, '.Trash'),
   };
 }
-
-/** Single-quotes `value` for /bin/sh. */
-export const shQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
 const appleString = (text: string): string => `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 

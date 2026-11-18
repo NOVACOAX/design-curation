@@ -7,4 +7,5 @@ web/dist
 .serena
 .impeccable
 deploy/server.env
+deploy/docker-compose.filled.yml
 **/.DS_Store

@@ -9,10 +9,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline/promises';
-import { Writable } from 'node:stream';
 import type { Cookie } from 'playwright';
 import { cookieMatchesHost, openSignInSession } from '../src/capture/browser.ts';
+import { ask } from './shell.ts';
 import type { SignInSession } from '../src/capture/browser.ts';
 
 export const SCHEME = 'design-curation-signin';
@@ -167,28 +166,12 @@ function notify(msg: string): void {
 
 /** Asks for the server URL and the token (the token isn't echoed), then saves them. */
 export async function promptConfig(file: string = CONFIG_FILE): Promise<void> {
-  let muted = false;
-  const output = new Writable({
-    write(chunk, encoding, done) {
-      if (!muted) process.stdout.write(chunk, encoding);
-      done();
-    },
-  });
-  const rl = readline.createInterface({ input: process.stdin, output, terminal: process.stdin.isTTY });
-  try {
-    const current = await readConfig(file).catch(() => null);
-    const fallback = current?.server ?? DEFAULT_SERVER;
-    const server = (await rl.question(`Server address [${fallback}]: `)).trim() || fallback;
-    process.stdout.write('Token (not shown): ');
-    muted = true;
-    const token = (await rl.question('')).trim();
-    muted = false;
-    process.stdout.write('\n');
-    await writeConfig({ server, token }, file);
-    console.log(`Saved ${file} (mode 600).`);
-  } finally {
-    rl.close();
-  }
+  const current = await readConfig(file).catch(() => null);
+  const fallback = current?.server ?? DEFAULT_SERVER;
+  const server = (await ask(`Server address [${fallback}]: `)) || fallback;
+  const token = await ask('Token (not shown): ', { hidden: true });
+  await writeConfig({ server, token }, file);
+  console.log(`Saved ${file} (mode 600).`);
 }
 
 async function main(): Promise<void> {
