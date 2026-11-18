@@ -7,27 +7,16 @@ export type LibraryEvent = { type: 'ref' | 'family' | 'counts'; id?: number };
 /** Fan-out of library changes to the open SSE connections. */
 export class EventHub {
   private listeners = new Set<(evt: LibraryEvent) => void>();
-  private appListeners = new Set<(evt: LibraryEvent) => void>();
 
   /** Open subscriptions: every page holds one SSE stream. */
   get size(): number {
     return this.listeners.size;
   }
 
-  /**
-   * Subscriptions from the installed app's own window. Only these keep an auto-stopping server up:
-   * a forgotten browser tab or a hidden preview pane must not.
-   */
-  get appWindows(): number {
-    return this.appListeners.size;
-  }
-
-  subscribe(cb: (evt: LibraryEvent) => void, { appWindow = false }: { appWindow?: boolean } = {}): () => void {
+  subscribe(cb: (evt: LibraryEvent) => void): () => void {
     this.listeners.add(cb);
-    if (appWindow) this.appListeners.add(cb);
     return () => {
       this.listeners.delete(cb);
-      this.appListeners.delete(cb);
     };
   }
 

@@ -1,8 +1,9 @@
-// One-time setup: checks the system tools, installs the capture browser, creates the library,
-// builds the app and registers the MCP server with Claude Code at user scope.
+// Dev setup: checks the system tools, installs the capture browser, creates the library and
+// builds the app. The MCP server is reached over HTTP at /mcp on the always-on server, so
+// nothing is registered with Claude Code here.
 // Run: pnpm install && pnpm run setup
 //
-// It never starts the server (the user runs `pnpm run server` themselves) and never touches existing refs.
+// It never starts the server and never touches existing refs.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -24,8 +25,6 @@ const TOOLS = (): { name: string; cmd: string; args: string[]; fix: string }[] =
   { name: 'ffmpeg', cmd: 'ffmpeg', args: ['-version'], fix: 'brew install ffmpeg' },
   { name: 'ffprobe', cmd: 'ffprobe', args: ['-version'], fix: 'brew install ffmpeg' },
   { name: 'yt-dlp', cmd: process.env.DC_YTDLP || 'yt-dlp', args: ['--version'], fix: 'brew install yt-dlp' },
-  // Ships with macOS; there is nothing to install.
-  { name: 'sips', cmd: 'sips', args: ['--version'], fix: 'sips comes with macOS; run setup on a Mac' },
 ];
 
 export async function checkTools(exec: Exec = defaultExec): Promise<ToolCheck[]> {
@@ -39,17 +38,6 @@ export async function checkTools(exec: Exec = defaultExec): Promise<ToolCheck[]>
     }
   }
   return results;
-}
-
-/** Settings the MCP server must share with the app server, or the two would see different libraries. */
-const PASSED_ENV = ['DC_LIBRARY_DIR', 'DC_PROFILE_DIR', 'DC_YTDLP'] as const;
-
-export function mcpAddArgs(repoRoot: string = REPO_ROOT, env: NodeJS.ProcessEnv = process.env): string[] {
-  const passed = PASSED_ENV.filter(key => env[key]).flatMap(key => ['-e', `${key}=${env[key]}`]);
-  return [
-    'mcp', 'add', '--scope', 'user', MCP_NAME, ...passed, '--',
-    'node', '--disable-warning=ExperimentalWarning', `${repoRoot}/src/mcp/main.ts`,
-  ];
 }
 
 export function mcpRemoveArgs(): string[] {
@@ -100,26 +88,10 @@ async function main(): Promise<void> {
   await step('Building the app', 'pnpm', ['exec', 'vite', 'build', 'web', '--logLevel', 'warn']);
   await step('Drawing the app icons', process.execPath, ['scripts/make-icons.ts']);
 
-  console.log('\n→ Registering the MCP server with Claude Code (user scope)');
-  try {
-    if (await removeMcp()) console.log('  Replaced the earlier registration');
-    await defaultExec('claude', mcpAddArgs());
-  } catch (error) {
-    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    console.error(missing
-      ? '  The `claude` command was not found. Install Claude Code, then run `pnpm run setup` again.'
-      : `  Couldn't register the MCP server: ${(error as Error).message}`);
-    process.exit(1);
-  }
-  console.log(`  ✓ ${MCP_NAME}`);
-  for (const key of PASSED_ENV) if (process.env[key]) console.log(`    with ${key}=${process.env[key]}`);
-
   console.log(`
 Done.
   Run: pnpm run server
-  Open http://127.0.0.1:${PORT} in Chrome → Install
-  Then stop the server and run: pnpm run install-launcher
-  In Claude Code: "analyse new refs"`);
+  Open http://127.0.0.1:${PORT}`);
 }
 
 if (import.meta.main) await main();

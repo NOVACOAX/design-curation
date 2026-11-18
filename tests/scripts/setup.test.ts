@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { REPO_ROOT } from '../../src/core/config.ts';
-import { MCP_NAME, checkTools, mcpAddArgs, mcpRemoveArgs, removeMcp } from '../../scripts/setup.ts';
+import fs from 'node:fs';
+import * as setup from '../../scripts/setup.ts';
+import { MCP_NAME, checkTools, mcpRemoveArgs, removeMcp } from '../../scripts/setup.ts';
 import type { Exec } from '../../scripts/setup.ts';
 
 afterEach(() => {
@@ -9,26 +10,16 @@ afterEach(() => {
 
 const enoent = () => Object.assign(new Error('spawn yt-dlp ENOENT'), { code: 'ENOENT' });
 
-test('mcpAddArgs registers the stdio server at user scope', () => {
-  expect(mcpAddArgs('/Users/you/Design Curation', {})).toEqual([
-    'mcp', 'add', '--scope', 'user', 'design-curation', '--',
-    'node', '--disable-warning=ExperimentalWarning', '/Users/you/Design Curation/src/mcp/main.ts',
-  ]);
+test('setup no longer registers an MCP server (the server is remote now)', () => {
+  expect('mcpAddArgs' in setup).toBe(false);
+  const source = fs.readFileSync(new URL('../../scripts/setup.ts', import.meta.url), 'utf8');
+  expect(source).not.toMatch(/'mcp',\s*'add'/);
+  expect(source).not.toContain('claude mcp add');
+});
+
+test('the MCP name and remove args stay for uninstall-mcp', () => {
   expect(MCP_NAME).toBe('design-curation');
   expect(mcpRemoveArgs()).toEqual(['mcp', 'remove', '--scope', 'user', 'design-curation']);
-});
-
-test('mcpAddArgs passes a moved library and profile on to the MCP server', () => {
-  const args = mcpAddArgs('/repo', { DC_LIBRARY_DIR: '/Volumes/Archive/library', DC_PROFILE_DIR: '/p', HOME: '/Users/you' });
-  expect(args).toEqual([
-    'mcp', 'add', '--scope', 'user', 'design-curation',
-    '-e', 'DC_LIBRARY_DIR=/Volumes/Archive/library', '-e', 'DC_PROFILE_DIR=/p', '--',
-    'node', '--disable-warning=ExperimentalWarning', '/repo/src/mcp/main.ts',
-  ]);
-});
-
-test('mcpAddArgs defaults to this repository', () => {
-  expect(mcpAddArgs().at(-1)).toBe(`${REPO_ROOT}/src/mcp/main.ts`);
 });
 
 test('checkTools reports a missing yt-dlp with its fix', async () => {
@@ -43,13 +34,11 @@ test('checkTools reports a missing yt-dlp with its fix', async () => {
     { name: 'ffmpeg', ok: true },
     { name: 'ffprobe', ok: true },
     { name: 'yt-dlp', ok: false, fix: 'brew install yt-dlp' },
-    { name: 'sips', ok: true },
   ]);
   expect(exec.mock.calls.map(([cmd, args]) => [cmd, ...args])).toEqual([
     ['ffmpeg', '-version'],
     ['ffprobe', '-version'],
     ['yt-dlp', '--version'],
-    ['sips', '--version'],
   ]);
 });
 
