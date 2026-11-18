@@ -73,6 +73,12 @@ test('writeConfig writes mode 600 and readConfig reads it back', async () => {
   expect(await readConfig(f)).toEqual({ server: 'http://server.test:4637', token: 'tok' });
 });
 
+test('writeConfig drops quotes copied with the token', async () => {
+  const f = path.join(tmp, 'quoted.json');
+  await writeConfig({ server: 'http://server.test:4637', token: '"tok"' }, f);
+  expect((await readConfig(f)).token).toBe('tok');
+});
+
 test('writeConfig tightens an existing file to 600', async () => {
   const f = path.join(tmp, 'signin.json');
   await fs.writeFile(f, '{}', { mode: 0o644 });

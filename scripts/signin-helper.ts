@@ -43,7 +43,8 @@ const isHttpUrl = (value: unknown): value is string => {
 
 function normalise(cfg: { server?: unknown; token?: unknown }): HelperConfig | null {
   const server = typeof cfg.server === 'string' ? cfg.server.trim().replace(/\/+$/, '') : '';
-  const token = typeof cfg.token === 'string' ? cfg.token.trim() : '';
+  // A token copied from the compose file may come with its quotes.
+  const token = typeof cfg.token === 'string' ? cfg.token.trim().replace(/^(["'])(.*)\1$/, '$2').trim() : '';
   return isHttpUrl(server) && token !== '' ? { server, token } : null;
 }
 
