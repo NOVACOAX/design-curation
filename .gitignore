@@ -2,6 +2,7 @@ node_modules
 library/
 browser-profile/
 web/dist
+extension/dist/
 .superpowers/
 .DS_Store
 .impeccable/hook.cache.json

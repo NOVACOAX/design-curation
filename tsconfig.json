@@ -11,7 +11,7 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": ["node", "chrome"]
   },
-  "include": ["src", "scripts", "tests", "web", "vitest.config.ts"]
+  "include": ["src", "scripts", "tests", "web", "extension", "vitest.config.ts"]
 }

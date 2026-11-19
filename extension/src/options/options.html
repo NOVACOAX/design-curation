@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Design Curation settings</title>
+    <link rel="stylesheet" href="../shared/styles.css" />
+    <style>
+      .options { max-width: 480px; margin: 48px auto; padding: 0 24px; }
+      .options .title { padding-bottom: 12px; border-bottom: var(--rule); margin-bottom: 24px; }
+      .field { display: grid; gap: 6px; margin-bottom: 18px; }
+      .token-row { display: flex; gap: 8px; }
+      .actions { display: flex; align-items: center; gap: 16px; }
+      .actions .status { margin: 0; }
+    </style>
+  </head>
+  <body>
+    <main class="options">
+      <h1 class="title">Design Curation</h1>
+      <form id="settings" novalidate>
+        <label class="field">
+          <span class="label">Server address</span>
+          <input id="server" name="server" type="url" placeholder="http://design.home" autocomplete="off" spellcheck="false" required />
+        </label>
+        <label class="field">
+          <span class="label">Token</span>
+          <span class="token-row">
+            <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required />
+            <button id="reveal" class="quiet" type="button" aria-pressed="false">Show</button>
+          </span>
+        </label>
+        <div class="actions">
+          <button id="save" type="submit">Save</button>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="./options.ts"></script>
+  </body>
+</html>

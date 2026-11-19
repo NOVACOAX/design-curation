@@ -10,7 +10,7 @@ export default defineConfig({
           name: 'node',
           environment: 'node',
           include: ['tests/**/*.test.{ts,tsx}'],
-          exclude: ['tests/smoke/**', 'tests/web/**', '**/node_modules/**'],
+          exclude: ['tests/smoke/**', 'tests/web/**', 'tests/extension/**', '**/node_modules/**'],
         },
       },
       {
@@ -24,7 +24,7 @@ export default defineConfig({
         test: {
           name: 'web',
           environment: 'jsdom',
-          include: ['tests/web/**/*.test.{ts,tsx}'],
+          include: ['tests/web/**/*.test.{ts,tsx}', 'tests/extension/**/*.test.{ts,tsx}'],
         },
       },
     ],
