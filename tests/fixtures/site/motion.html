@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Motion page</title>
+<style>
+  html, body { margin: 0; background: #fff; }
+  /* A blue square sliding across a grey stage, for recording an area. */
+  #stage { position: absolute; left: 100px; top: 80px; width: 400px; height: 240px; background: rgb(200, 200, 200); overflow: hidden; }
+  #mover { position: absolute; top: 70px; left: 0; width: 100px; height: 100px; background: rgb(30, 60, 220); animation: slide 1s linear infinite alternate; }
+  @keyframes slide { to { left: 300px; } }
+</style>
+</head>
+<body>
+<div id="stage"><div id="mover"></div></div>
+</body>
+</html>

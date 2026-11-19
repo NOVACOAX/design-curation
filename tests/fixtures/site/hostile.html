@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hostile page</title>
+<!-- Served with `Content-Security-Policy: default-src 'self'`, so only same-origin files load: the inline script
+     below never runs, and the page's styles come from hostile.css. -->
+<link rel="stylesheet" href="/hostile.css">
+</head>
+<body>
+<h1>Hostile page</h1>
+<p>Everything is unset, and an overlay at the maximum z-index covers the whole window.</p>
+<div id="overlay"></div>
+<script>window.inlineScriptRan = true;</script>
+</body>
+</html>

@@ -18,8 +18,9 @@ A private library of design references in six categories (Web, App, Photography,
 | `pnpm install && pnpm run setup` | Local dev setup: checks ffmpeg/ffprobe/yt-dlp, installs Playwright Chromium, creates `library/`, builds the app |
 | `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637 (auth off on loopback). Runs until stopped |
 | `pnpm run dev:web` | Vite dev server on 4638, proxying the API to 4637 |
+| `pnpm run build:extension` | Builds the Chrome extension to `extension/dist/`; load it unpacked at `chrome://extensions` |
 | `pnpm test` | Unit and web tests (vitest) |
-| `pnpm run test:smoke` | Capture smoke tests against real sites (network, slow) |
+| `pnpm run test:smoke` | Smoke tests: capture against real sites (network, slow), and the Chrome extension end to end in headless Chromium against a local server |
 | `pnpm run reindex` | Rebuilds `library/index.sqlite` from the `ref.md` files |
 | `pnpm run mcp` | Runs the stdio MCP server directly (local dev) |
 | `pnpm run uninstall-mcp` | Removes the MCP registration. Never touches `library/` |
@@ -32,6 +33,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 - **Image:** `Dockerfile`, built on the server as `design-curation:local`; container `design-curation`. CasaOS compose template: `deploy/casaos/docker-compose.yml`. Deploy settings: `deploy/server.env` (git-ignored; see `deploy/server.env.example`).
 - `library/` (override with `DC_LIBRARY_DIR`): `refs/NNNN-slug/ref.md` plus `source/`, `capture/`, `frames/`, `thumb.webp`; `families/*.md`; `trash/`; `index.sqlite` (derived, rebuildable).
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile captures use. No passwords are stored anywhere.
+- `extension/`: the Chrome extension that saves pages, images, videos, snapshots and recordings to the server. `extension/README.md` has the install steps and the manual checklist.
 - Read paths through `paths()` in `src/core/config.ts` at call time, never at import time. The port (4637) is defined once there.
 - **On the Mac:** the sign-in helper's config is `~/Library/Application Support/Design Curation/signin.json` (mode 600), its own profile is `browser-profile/` beside it, and its log is `~/Library/Logs/Design Curation/signin.log`.
 

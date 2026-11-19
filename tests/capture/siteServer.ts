@@ -12,6 +12,7 @@ const FONT_FILE = path.resolve(
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
   '.woff2': 'font/woff2',
   '.png': 'image/png',
 };
@@ -21,6 +22,11 @@ const IMAGE_SIZES: Record<string, [number, number]> = {
   '/img/wide.png': [900, 500],
   '/img/small.png': [100, 100],
   '/img/outside.png': [800, 800],
+};
+
+/** Extra response headers by path. hostile.html gets a strict CSP (the extension smoke test). */
+const HEADERS: Record<string, Record<string, string>> = {
+  '/hostile.html': { 'Content-Security-Policy': "default-src 'self'" },
 };
 
 /** Serves tests/fixtures/site plus the fixture web font (Instrument Serif, SIL OFL) and generated images. */
@@ -40,7 +46,7 @@ export async function startSiteServer(): Promise<{ server: Server; base: string 
       } else {
         body = await readFile(path.join(SITE_DIR, path.basename(pathname)));
       }
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream', ...HEADERS[pathname] });
       res.end(body);
     } catch {
       res.writeHead(404).end('not found');

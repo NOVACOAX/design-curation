@@ -1,0 +1,9 @@
+/* The hostile page's styles (an external file, as its CSP blocks inline styles). */
+* { all: unset !important; }
+#overlay {
+  position: fixed !important;
+  inset: 0 !important;
+  display: block !important;
+  z-index: 2147483647 !important;
+  background: rgba(27, 23, 18, 0.4) !important;
+}
