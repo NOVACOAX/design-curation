@@ -12,6 +12,8 @@ import type { Settings } from '../shared/settings.ts';
 import { dropCarry, registerPanelInit, storeCarry, takePanelInit } from './panelInits.ts';
 import { recordingFinished, startTabRecording, stopTabRecording, tabClosed, tabNavigated } from './recording.ts';
 import type { RecordingDeps } from './recording.ts';
+import { routeMessage } from './router.ts';
+import type { RouterDeps } from './router.ts';
 import { snapshotTab } from './snapshot.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
@@ -190,87 +192,27 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url) logged(tabNavigated(tabId, change.url, recordingDeps));
 });
 
-chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | RecordFinished | { target?: string }, sender, sendResponse) => {
-  if ('target' in message && message.target === 'offscreen') return;
-  const m = message as ContentToBg | PageToBg | RecordFinished;
-  if (m.type === 'open-options') void chrome.runtime.openOptionsPage();
-  if (m.type === 'panel-register') {
-    // Only a content script in a tab registers panels.
-    if (sender.tab?.id === undefined) return;
-    registerPanelInit(chrome.storage.session, m.nonce, m.init, sender.tab.id).then(
-      ok => sendResponse({ ok }),
-      error => {
-        console.error('Could not register the save panel', error);
-        sendResponse({ ok: false });
-      },
-    );
-    return true;
-  }
-  if (m.type === 'snapshot') {
-    // Only a content script in a tab asks for snapshots, and only of its own tab.
-    if (!sender.tab || sender.tab.id === undefined) return;
-    void snapshot(sender.tab, m.rect, m.viewport).then(sendResponse); // never rejects
-    return true;
-  }
-  if (m.type === 'notify') {
-    if (sender.tab) notify(m.message);
-    return;
-  }
-  if (m.type === 'record-start') {
-    // Only a content script in a tab asks, and only to record its own tab.
-    const tab = sender.tab;
-    if (tab?.id === undefined) return;
-    void startTabRecording({ id: tab.id, url: tab.url, title: tab.title }, m, recordingDeps).then(sendResponse); // never rejects
-    return true;
-  }
-  if (m.type === 'record-stop') {
-    if (sender.tab?.id !== undefined) logged(stopTabRecording(sender.tab.id, m.reason, recordingDeps));
-    return;
-  }
-  if (m.type === 'record-finished') {
-    if (sender.url !== chrome.runtime.getURL('offscreen.html')) return;
-    logged(recordingFinished(m.tabId, m.result, recordingDeps));
-    return;
-  }
-  if (m.type === 'panel-carry') {
-    // Only the panel page, framed in the tab its notes belong to.
-    if (sender.tab?.id === undefined || !sender.url?.startsWith(chrome.runtime.getURL('panel.html'))) return;
-    const { type: _type, ...carry } = m;
-    storeCarry(chrome.storage.session, sender.tab.id, carry).then(
-      () => sendResponse({ ok: true }),
-      error => {
-        console.error('Could not keep the panel notes', error);
-        sendResponse({ ok: false });
-      },
-    );
-    return true;
-  }
-  if (m.type === 'carry-drop') {
-    if (sender.tab?.id !== undefined) logged(dropCarry(chrome.storage.session, sender.tab.id));
-    return;
-  }
-  if (m.type === 'panel-init') {
-    takePanelInit(chrome.storage.session, m.nonce, sender.tab?.id).then(
-      init => sendResponse({ init }),
-      () => sendResponse({ init: null }),
-    );
-    return true;
-  }
-  if (m.type === 'popup-action') {
-    void chrome.tabs.get(m.tabId).then(
-      tab => run(tab, { type: 'start', kind: m.kind }),
+const routerDeps: RouterDeps = {
+  extensionUrl: path => chrome.runtime.getURL(path),
+  openOptions: () => void chrome.runtime.openOptionsPage(),
+  registerPanel: (nonce, init, tabId) => registerPanelInit(chrome.storage.session, nonce, init, tabId),
+  snapshot,
+  notify,
+  startRecording: (tab, request) => startTabRecording(tab, request, recordingDeps),
+  stopRecording: (tabId, reason) => stopTabRecording(tabId, reason, recordingDeps),
+  recordingFinished: (tabId, result) => recordingFinished(tabId, result, recordingDeps),
+  storeCarry: (tabId, carry) => storeCarry(chrome.storage.session, tabId, carry),
+  dropCarry: tabId => dropCarry(chrome.storage.session, tabId),
+  takePanelInit: (nonce, tabId) => takePanelInit(chrome.storage.session, nonce, tabId),
+  popupAction: (tabId, kind) =>
+    void chrome.tabs.get(tabId).then(
+      tab => run(tab, { type: 'start', kind }),
       () => {},
-    );
-    sendResponse({ ok: true });
-  }
-  if (m.type === 'ensure-offscreen') {
-    ensureOffscreen().then(
-      () => sendResponse({ ok: true }),
-      error => {
-        console.error('Could not create the offscreen document', error);
-        sendResponse({ ok: false });
-      },
-    );
-    return true;
-  }
-});
+    ),
+  ensureOffscreen,
+  logged,
+};
+
+chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | RecordFinished | { target?: string }, sender, sendResponse) =>
+  routeMessage(message, sender, sendResponse, routerDeps),
+);
