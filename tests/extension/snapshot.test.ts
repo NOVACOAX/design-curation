@@ -13,7 +13,7 @@ const request = (extra: Partial<SnapshotRequest> = {}): SnapshotRequest => ({
   type: 'snapshot',
   dataUrl: 'data:image/png;base64,AAAA',
   rect: { x: 10, y: 10, width: 100, height: 50 },
-  dpr: 2,
+  viewport: { width: 1024, height: 768 },
   host: 'example.com',
   ...extra,
 });
@@ -41,6 +41,19 @@ describe('handleSnapshot (offscreen)', () => {
     expect(deps.putMedia).toHaveBeenCalledWith({ id: 'cap-9', blob: expect.any(Blob), mime: 'image/png', fileName });
     expect(reply).toEqual({ ok: true, captureId: 'cap-9', mime: 'image/png', fileName });
     expect(close).toHaveBeenCalled();
+  });
+
+  test('takes its scale from the captured image, not devicePixelRatio (DevTools emulation, zoom)', async () => {
+    // A 1000 px wide viewport captured at 1x even though the page reports a dpr of 2.
+    const { deps } = offscreenDeps({ decode: async () => ({ width: 1000, height: 700, source: {} as CanvasImageSource }) });
+    await handleSnapshot(request({ viewport: { width: 1000, height: 700 } }), deps);
+    expect(vi.mocked(deps.encode).mock.calls[0]![1]).toEqual({ x: 10, y: 10, width: 100, height: 50 });
+  });
+
+  test('refuses a viewport with no width rather than cropping garbage', async () => {
+    const { deps } = offscreenDeps();
+    expect(await handleSnapshot(request({ viewport: { width: 0, height: 0 } }), deps)).toMatchObject({ ok: false });
+    expect(deps.putMedia).not.toHaveBeenCalled();
   });
 
   test('refuses a box that misses the captured image, and stores nothing', async () => {
@@ -94,16 +107,18 @@ describe('takeSnapshot (content)', () => {
       order.push(`send ${message.type}`);
       return reply;
     });
-    const result = await takeSnapshot(rect, { dpr: 2.5, nextFrame: async () => void order.push('frame'), send });
+    const viewport = { width: 1280, height: 720 };
+    const result = await takeSnapshot(rect, { viewport, nextFrame: async () => void order.push('frame'), send });
     expect(order).toEqual(['frame', 'frame', 'send snapshot']);
-    expect(send).toHaveBeenCalledWith({ type: 'snapshot', rect, dpr: 2.5 });
+    expect(send).toHaveBeenCalledWith({ type: 'snapshot', rect, viewport });
     expect(result).toBe(reply);
   });
 
   test('no answer, or a failed send, is an error to show', async () => {
     const nextFrame = async () => {};
-    expect(await takeSnapshot(rect, { dpr: 1, nextFrame, send: async () => undefined })).toMatchObject({ ok: false });
-    const failed = await takeSnapshot(rect, { dpr: 1, nextFrame, send: async () => Promise.reject(new Error('gone')) });
+    const viewport = { width: 800, height: 600 };
+    expect(await takeSnapshot(rect, { viewport, nextFrame, send: async () => undefined })).toMatchObject({ ok: false });
+    const failed = await takeSnapshot(rect, { viewport, nextFrame, send: async () => Promise.reject(new Error('gone')) });
     expect(failed).toEqual({ ok: false, message: expect.stringContaining('gone') });
   });
 });
@@ -119,28 +134,30 @@ describe('snapshotTab (worker)', () => {
   });
   const rect = { x: 0, y: 0, width: 10, height: 10 };
 
-  test('captures the tab and hands the image, box, dpr and host to the offscreen document', async () => {
+  const viewport = { width: 800, height: 600 };
+
+  test('captures the tab and hands the image, box, viewport and host to the offscreen document', async () => {
     const d = deps();
-    expect(await snapshotTab({ rect, dpr: 2, host: 'example.com' }, d)).toBe(reply);
-    expect(d.crop).toHaveBeenCalledWith({ target: 'offscreen', type: 'snapshot', dataUrl: 'data:image/png;base64,QQ==', rect, dpr: 2, host: 'example.com' });
+    expect(await snapshotTab({ rect, viewport, host: 'example.com' }, d)).toBe(reply);
+    expect(d.crop).toHaveBeenCalledWith({ target: 'offscreen', type: 'snapshot', dataUrl: 'data:image/png;base64,QQ==', rect, viewport, host: 'example.com' });
   });
 
   test("tries once more after Chrome's capture rate limit, then gives up with the reason", async () => {
     const limit = new Error('This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.');
     const capture = vi.fn<TabSnapshotDeps['capture']>().mockRejectedValueOnce(limit).mockResolvedValueOnce('data:x');
     const d = deps({ capture });
-    expect(await snapshotTab({ rect, dpr: 1, host: 'h' }, d)).toBe(reply);
+    expect(await snapshotTab({ rect, viewport, host: 'h' }, d)).toBe(reply);
     expect(capture).toHaveBeenCalledTimes(2);
     expect(d.wait).toHaveBeenCalledTimes(1);
 
     const refused = deps({ capture: async () => Promise.reject(new Error('Cannot access contents of the page')) });
-    expect(await snapshotTab({ rect, dpr: 1, host: 'h' }, refused)).toEqual({ ok: false, message: expect.stringContaining('Cannot access') });
+    expect(await snapshotTab({ rect, viewport, host: 'h' }, refused)).toEqual({ ok: false, message: expect.stringContaining('Cannot access') });
     expect(refused.wait).not.toHaveBeenCalled();
   });
 
   test('an offscreen document that never answers is an error', async () => {
-    expect(await snapshotTab({ rect, dpr: 1, host: 'h' }, deps({ crop: async () => undefined }))).toMatchObject({ ok: false });
-    expect(await snapshotTab({ rect, dpr: 1, host: 'h' }, deps({ ensureOffscreen: async () => Promise.reject(new Error('no doc')) }))).toEqual({
+    expect(await snapshotTab({ rect, viewport, host: 'h' }, deps({ crop: async () => undefined }))).toMatchObject({ ok: false });
+    expect(await snapshotTab({ rect, viewport, host: 'h' }, deps({ ensureOffscreen: async () => Promise.reject(new Error('no doc')) }))).toEqual({
       ok: false,
       message: expect.stringContaining('no doc'),
     });

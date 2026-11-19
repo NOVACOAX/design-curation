@@ -1,14 +1,17 @@
 // Service worker: context menus, commands and popup actions, routed to the tab's content script; saves with no
-// page script (chrome:// pages, the Web Store, PDFs); and the offscreen document's lifecycle.
+// page script (chrome:// pages, the Web Store, PDFs); recordings' stream IDs and tab watch; and the offscreen
+// document's lifecycle.
 import type { SaveResult } from '../shared/api.ts';
 import { getCategoryMemory, guessCategory } from '../shared/categories.ts';
 import type { SaveKind } from '../shared/categories.ts';
-import type { Rect } from '../shared/geometry.ts';
-import type { BgToContent, ContentToBg, OffscreenRequest, PageToBg, SnapshotReply } from '../shared/messages.ts';
+import type { Rect, Viewport } from '../shared/geometry.ts';
+import type { BgToContent, ContentToBg, OffscreenRequest, PageToBg, RecordFinished, SnapshotReply } from '../shared/messages.ts';
 import { sweepMedia } from '../shared/mediaStore.ts';
 import { getSettings } from '../shared/settings.ts';
 import type { Settings } from '../shared/settings.ts';
-import { registerPanelInit, takePanelInit } from './panelInits.ts';
+import { dropCarry, registerPanelInit, storeCarry, takePanelInit } from './panelInits.ts';
+import { recordingFinished, startTabRecording, stopTabRecording, tabClosed, tabNavigated } from './recording.ts';
+import type { RecordingDeps } from './recording.ts';
 import { snapshotTab } from './snapshot.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
@@ -117,9 +120,9 @@ function hostnameOf(url: string | undefined): string {
 }
 
 /** Captures the visible part of `tab`, which asked for it, and has the offscreen document crop and store it. */
-function snapshot(tab: chrome.tabs.Tab, rect: Rect, dpr: number): Promise<SnapshotReply> {
+function snapshot(tab: chrome.tabs.Tab, rect: Rect, viewport: Viewport): Promise<SnapshotReply> {
   return snapshotTab(
-    { rect, dpr, host: hostnameOf(tab.url) },
+    { rect, viewport, host: hostnameOf(tab.url) },
     {
       capture: async () => {
         // captureVisibleTab takes whatever tab is in front of the window; make sure that's still the one that asked.
@@ -133,6 +136,28 @@ function snapshot(tab: chrome.tabs.Tab, rect: Rect, dpr: number): Promise<Snapsh
     },
   );
 }
+
+const recordingDeps: RecordingDeps = {
+  area: chrome.storage.session,
+  streamIdFor: tabId => chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }),
+  ensureOffscreen,
+  toOffscreen: request => chrome.runtime.sendMessage(request),
+  focusTab: async tabId => {
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+  },
+  toTab: (tabId, message) => chrome.tabs.sendMessage(tabId, message, { frameId: 0 }),
+  openSavePage: async captureId => {
+    const url = chrome.runtime.getURL(`save.html?capture=${encodeURIComponent(captureId)}`);
+    // The closed tab may have been its window's last (on a Mac Chrome then runs with no window at all).
+    await chrome.tabs.create({ url }).catch(() => chrome.windows.create({ url, focused: true }));
+  },
+  notify,
+  now: () => Date.now(),
+};
+
+/** Recording work started by an event; a failure is logged, never left as an unhandled rejection. */
+const logged = (work: Promise<unknown>) => void work.catch(error => console.error('Design Curation recording', error));
 
 /** Leftovers from saves that never finished. Failing to clear them must not break startup. */
 const sweep = () => void sweepMedia().catch(() => {});
@@ -159,9 +184,15 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   await run(target, { type: 'start', kind });
 });
 
-chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target?: string }, sender, sendResponse) => {
+// A recording's tab closing or navigating stops it. Registered at the top level so they wake the worker.
+chrome.tabs.onRemoved.addListener(tabId => logged(tabClosed(tabId, recordingDeps)));
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) logged(tabNavigated(tabId, change.url, recordingDeps));
+});
+
+chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | RecordFinished | { target?: string }, sender, sendResponse) => {
   if ('target' in message && message.target === 'offscreen') return;
-  const m = message as ContentToBg | PageToBg;
+  const m = message as ContentToBg | PageToBg | RecordFinished;
   if (m.type === 'open-options') void chrome.runtime.openOptionsPage();
   if (m.type === 'panel-register') {
     // Only a content script in a tab registers panels.
@@ -178,11 +209,44 @@ chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target
   if (m.type === 'snapshot') {
     // Only a content script in a tab asks for snapshots, and only of its own tab.
     if (!sender.tab || sender.tab.id === undefined) return;
-    void snapshot(sender.tab, m.rect, m.dpr).then(sendResponse); // never rejects
+    void snapshot(sender.tab, m.rect, m.viewport).then(sendResponse); // never rejects
     return true;
   }
   if (m.type === 'notify') {
     if (sender.tab) notify(m.message);
+    return;
+  }
+  if (m.type === 'record-start') {
+    // Only a content script in a tab asks, and only to record its own tab.
+    const tab = sender.tab;
+    if (tab?.id === undefined) return;
+    void startTabRecording({ id: tab.id, url: tab.url, title: tab.title }, m, recordingDeps).then(sendResponse); // never rejects
+    return true;
+  }
+  if (m.type === 'record-stop') {
+    if (sender.tab?.id !== undefined) logged(stopTabRecording(sender.tab.id, m.reason, recordingDeps));
+    return;
+  }
+  if (m.type === 'record-finished') {
+    if (sender.url !== chrome.runtime.getURL('offscreen.html')) return;
+    logged(recordingFinished(m.tabId, m.result, recordingDeps));
+    return;
+  }
+  if (m.type === 'panel-carry') {
+    // Only the panel page, framed in the tab its notes belong to.
+    if (sender.tab?.id === undefined || !sender.url?.startsWith(chrome.runtime.getURL('panel.html'))) return;
+    const { type: _type, ...carry } = m;
+    storeCarry(chrome.storage.session, sender.tab.id, carry).then(
+      () => sendResponse({ ok: true }),
+      error => {
+        console.error('Could not keep the panel notes', error);
+        sendResponse({ ok: false });
+      },
+    );
+    return true;
+  }
+  if (m.type === 'carry-drop') {
+    if (sender.tab?.id !== undefined) logged(dropCarry(chrome.storage.session, sender.tab.id));
     return;
   }
   if (m.type === 'panel-init') {

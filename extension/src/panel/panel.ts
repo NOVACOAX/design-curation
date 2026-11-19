@@ -10,7 +10,7 @@ import { getCategoryMemory, guessCategory, rememberCategory } from '../shared/ca
 import type { CategoryMemory, SaveKind } from '../shared/categories.ts';
 import { fileNameFor } from '../shared/mediaPlan.ts';
 import { deleteMedia, getMedia, putMedia } from '../shared/mediaStore.ts';
-import type { HostToPanel, OffscreenRequest, PageToBg, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
+import type { HostToPanel, OffscreenRequest, PageToBg, PanelCarry, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
 import { getSettings } from '../shared/settings.ts';
 import { rememberVideoSitePref } from '../shared/videoPref.ts';
 import { buildView, el, mediaPreview, pagePreview } from './panelView.ts';
@@ -34,6 +34,8 @@ export type PanelDeps = {
   loadCapture?: (captureId: string) => Promise<Blob | null>;
   /** On a site the server knows, how a video was saved (link or file), remembered for next time. */
   rememberVideoChoice?: (choice: 'link' | 'file') => unknown;
+  /** Hands the notes and category to the worker for the snapshot or recording panel that replaces this one. */
+  carry?: (carry: PanelCarry & { for: 'image' | 'recording' }) => Promise<unknown>;
 };
 
 const SAVED_CLOSE_MS = 3000;
@@ -45,7 +47,7 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
   const view = buildView(doc);
   const { kind } = init;
   const isMedia = kind === 'image' || kind === 'video';
-  let category = guessCategory(kind, init.url ?? init.tabUrl, deps.memory ?? {});
+  let category = init.carry?.category ?? guessCategory(kind, init.url ?? init.tabUrl, deps.memory ?? {});
   let captureId = init.captureId;
   let media: 'pending' | 'ready' | 'unavailable' = isMedia && !captureId ? 'pending' : 'ready';
   let videoMode: VideoMode | undefined;
@@ -117,7 +119,7 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     if (videoMode === 'choose') {
       view.choice.replaceChildren(
         choiceButton('Save page link', true, () => view.notes.focus()),
-        ...(init.videoChoice?.canRecord ? [choiceButton('Record it', false, () => deps.post({ type: 'record-element' }))] : []),
+        ...(init.videoChoice?.canRecord ? [choiceButton('Record it', false, () => replaceWith('record-element'))] : []),
       );
     } else if (videoMode === 'link-or-file') {
       const pick = (choice: 'link' | 'file') => () => {
@@ -133,13 +135,23 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
   };
   const sendsLink = () => kind === 'page' || kind === 'link' || videoMode === 'choose' || (videoMode === 'link-or-file' && videoPick === 'link');
 
+  /**
+   * The host closes this panel and opens a snapshot or recording panel instead. The notes and category go to the
+   * worker first, never in the message to the host, which the page can read; losing them must not block the swap.
+   */
+  function replaceWith(message: 'snapshot-element' | 'record-element'): void {
+    if (closing) return;
+    closing = true;
+    const carry = { note: view.notes.value, category, for: message === 'record-element' ? ('recording' as const) : ('image' as const) };
+    void Promise.resolve()
+      .then(() => deps.carry?.(carry))
+      .catch(() => {})
+      .then(() => deps.post({ type: message }));
+  }
+
   /** An image that is on screen is snapshotted instead: the host closes this panel and opens one for the shot. */
   const onImageUnavailable = () => {
-    if (init.canSnapshot) {
-      closing = true;
-      deps.post({ type: 'snapshot-element' });
-      return;
-    }
+    if (init.canSnapshot) return replaceWith('snapshot-element');
     media = 'unavailable';
     setStatus("Couldn't get this image.", 'error');
     refresh();
@@ -284,6 +296,7 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     setStatus(kind === 'image' ? 'Getting the image…' : 'Getting the video…');
     void prepareMedia();
   }
+  if (init.carry?.note) view.notes.value = init.carry.note;
   refresh();
   view.notes.focus();
 }
@@ -470,8 +483,8 @@ function showDeadPanel(win: Window, doc: Document): void {
   );
 }
 
-/** The real dependencies: the media store, the offscreen uploader and chrome.storage. */
-async function realDeps(init: PanelInit, channel: HostChannel): Promise<PanelDeps> {
+/** The real dependencies: the media store, the offscreen uploader and chrome.storage. Also used by save.html. */
+export async function realDeps(init: PanelInit, channel: HostChannel): Promise<PanelDeps> {
   const host = hostnameOf(init.tabUrl);
   const mediaKind = init.kind === 'video' ? 'video' : 'image';
   return {
@@ -502,6 +515,7 @@ async function realDeps(init: PanelInit, channel: HostChannel): Promise<PanelDep
     discard: deleteMedia,
     loadCapture: async id => (await getMedia(id))?.blob ?? null,
     rememberVideoChoice: choice => rememberVideoSitePref(host, choice),
+    carry: carry => chrome.runtime.sendMessage({ type: 'panel-carry', ...carry } satisfies PageToBg),
   };
 }
 
@@ -525,4 +539,5 @@ async function boot(): Promise<void> {
   }
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime?.id) void boot();
+// save.html imports this module for the controller; only panel.html boots the in-page panel.
+if (typeof chrome !== 'undefined' && chrome.runtime?.id && location.pathname.endsWith('/panel.html')) void boot();

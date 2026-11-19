@@ -1,6 +1,6 @@
 // The service worker's side of a snapshot: capture the visible tab and hand it to the offscreen document to crop
 // and store. The chrome calls are injected so this can be tested.
-import type { Rect } from '../shared/geometry.ts';
+import type { Rect, Viewport } from '../shared/geometry.ts';
 import type { OffscreenRequest, SnapshotReply } from '../shared/messages.ts';
 
 type SnapshotRequest = Extract<OffscreenRequest, { type: 'snapshot' }>;
@@ -18,7 +18,7 @@ export type TabSnapshotDeps = {
 const RATE_LIMITED = /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/;
 
 /** Never rejects: anything that goes wrong is an `ok: false` with a message the content script shows. */
-export async function snapshotTab(shot: { rect: Rect; dpr: number; host: string }, deps: TabSnapshotDeps): Promise<SnapshotReply> {
+export async function snapshotTab(shot: { rect: Rect; viewport: Viewport; host: string }, deps: TabSnapshotDeps): Promise<SnapshotReply> {
   try {
     let dataUrl: string;
     try {

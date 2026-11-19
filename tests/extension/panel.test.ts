@@ -156,10 +156,18 @@ describe('panelController', () => {
     expect(deps.upload.mock.calls[0]![0]).not.toHaveProperty('captureId');
 
     document.body.innerHTML = '';
-    const again = setup(videoInit, undefined, { media: async () => null });
+    const carry = vi.fn<NonNullable<PanelDeps['carry']>>(async () => {});
+    const again = setup(videoInit, undefined, { media: async () => null, carry });
     await flush();
+    chip('motion').click();
+    notes().value = 'the loop at 0:12';
     button('Record it')!.click();
+    await flush();
+    // The notes and category go to the worker first (never to the host, which the page can read), then the host records.
+    expect(carry).toHaveBeenCalledWith({ note: 'the loop at 0:12', category: 'motion', for: 'recording' });
     expect(again.post).toHaveBeenCalledWith({ type: 'record-element' });
+    expect(carry.mock.invocationCallOrder[0]!).toBeLessThan(again.post.mock.invocationCallOrder.at(-1)!);
+    expect(JSON.stringify(again.post.mock.calls)).not.toContain('0:12');
     expect(again.upload).not.toHaveBeenCalled();
   });
 
@@ -197,8 +205,14 @@ describe('panelController', () => {
 
   test("an image that can't be fetched but is on screen asks the host to snapshot it instead", async () => {
     const imageInit: PanelInit = { kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A page', fetchUrl: 'https://cdn.example.com/x.png', canSnapshot: true };
-    const deps = setup(imageInit, undefined, { media: async () => null });
+    let resolve!: (b: Blob | null) => void;
+    const carry = vi.fn<NonNullable<PanelDeps['carry']>>(async () => {});
+    const deps = setup(imageInit, undefined, { media: () => new Promise(r => (resolve = r)), carry });
+    notes().value = 'typed while it loaded';
+    chip('photography').click();
+    resolve(null);
     await flush();
+    expect(carry).toHaveBeenCalledWith({ note: 'typed while it loaded', category: 'photography', for: 'image' });
     expect(deps.post).toHaveBeenCalledWith({ type: 'snapshot-element' });
     expect(text()).not.toContain("Couldn't get this image.");
     expect(deps.upload).not.toHaveBeenCalled();
@@ -228,6 +242,34 @@ describe('panelController', () => {
     key(notes(), 'Escape');
     await flush();
     expect(closed.discard).toHaveBeenCalledWith('snap-1');
+  });
+
+  test('a carried note and category pre-fill the replacement panel instead of the guess', async () => {
+    const shot = new Blob(['png'], { type: 'image/png' });
+    const init: PanelInit = {
+      kind: 'image',
+      tabUrl: 'https://example.com/a',
+      pageTitle: 'A page',
+      captureId: 'snap-1',
+      mime: 'image/png',
+      carry: { note: 'typed before the fallback', category: 'photography' },
+    };
+    const deps = setup(init, { kind: 'saved', id: 3 }, { loadCapture: async () => shot });
+    await flush();
+    expect(notes().value).toBe('typed before the fallback');
+    expect(pickedChip().dataset.category).toBe('photography');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ category: 'photography', note: 'typed before the fallback', captureId: 'snap-1' });
+  });
+
+  test('if the worker cannot keep the notes, the host is still asked to record', async () => {
+    const videoInit: PanelInit = { kind: 'video', tabUrl: 'https://example.com/reel', pageTitle: 'Reel', videoChoice: { primary: 'choose', canRecord: true } };
+    const deps = setup(videoInit, undefined, { media: async () => null, carry: async () => Promise.reject(new Error('worker gone')) });
+    await flush();
+    button('Record it')!.click();
+    await flush();
+    expect(deps.post).toHaveBeenCalledWith({ type: 'record-element' });
   });
 
   test('a recording capture previews as a looping clip', async () => {

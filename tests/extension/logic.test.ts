@@ -79,9 +79,18 @@ describe('cropRect', () => {
     expect(cropRect({ x: 10, y: 10, width: 10, height: 10 }, 2.5, 4000, 3000)).toEqual({ x: 25, y: 25, width: 25, height: 25 });
   });
 
-  test('rounds to whole pixels', () => {
-    expect(cropRect({ x: 1, y: 1, width: 1, height: 1 }, 1.25, 100, 100)).toEqual({ x: 1, y: 1, width: 1, height: 1 });
-    expect(cropRect({ x: 10.4, y: 0, width: 10.4, height: 10 }, 1, 100, 100)).toEqual({ x: 10, y: 0, width: 10, height: 10 });
+  test('rounds each edge to whole pixels, so the crop covers the box edge to edge', () => {
+    // Edges 1.25 → 1 and 2.5 → 3: the size follows the rounded edges, not the rounded size.
+    expect(cropRect({ x: 1, y: 1, width: 1, height: 1 }, 1.25, 100, 100)).toEqual({ x: 1, y: 1, width: 2, height: 2 });
+    expect(cropRect({ x: 10.4, y: 0, width: 10.4, height: 10 }, 1, 100, 100)).toEqual({ x: 10, y: 0, width: 11, height: 10 });
+    // Edges 0.75 → 1 and 1.75 → 2 across; 0 → 0 and 2.5 → 3 down.
+    expect(cropRect({ x: 0.3, y: 0, width: 0.4, height: 1 }, 2.5, 100, 100)).toEqual({ x: 1, y: 0, width: 1, height: 3 });
+  });
+
+  test('two boxes that share an edge share it in device px too', () => {
+    const left = cropRect({ x: 0, y: 0, width: 10.3, height: 5 }, 2.5, 1000, 1000);
+    const right = cropRect({ x: 10.3, y: 0, width: 10.3, height: 5 }, 2.5, 1000, 1000);
+    expect(left.x + left.width).toBe(right.x);
   });
 
   test('a box spilling past the image edge is clamped', () => {

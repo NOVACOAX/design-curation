@@ -26,8 +26,10 @@ const fail = (reason: string): SnapshotReply => ({ ok: false, message: `Couldn't
 export async function handleSnapshot(req: SnapshotRequest, deps: SnapshotDeps): Promise<SnapshotReply> {
   let image: Decoded | undefined;
   try {
+    if (!(req.viewport.width > 0)) return fail("the page's size couldn't be read.");
     image = await deps.decode(req.dataUrl);
-    const crop = cropRect(req.rect, req.dpr, image.width, image.height);
+    // The capture's own pixels per CSS px: right under page zoom and DevTools emulation alike (ruling R14).
+    const crop = cropRect(req.rect, image.width / req.viewport.width, image.width, image.height);
     if (crop.width < 1 || crop.height < 1) return fail('the area is empty or off the screen.');
     const blob = await deps.encode(image, crop);
     if (!blob) return fail("the browser couldn't make the PNG.");

@@ -1,7 +1,7 @@
 // The content script's side of a snapshot: which box to take, and asking the worker for it once our overlays are
 // off the screen. The browser calls are injected so this runs in jsdom.
 import { clampToViewport } from '../shared/geometry.ts';
-import type { Rect } from '../shared/geometry.ts';
+import type { Rect, Viewport } from '../shared/geometry.ts';
 import type { ContentToBg, SnapshotReply } from '../shared/messages.ts';
 
 /** An element's on-screen box, clamped to the viewport. Null when nothing of it is on screen. */
@@ -12,8 +12,8 @@ export function elementRect(el: Element, viewportWidth: number, viewportHeight: 
 }
 
 export type SnapshotIo = {
-  /** `window.devicePixelRatio`, which already includes page zoom. */
-  dpr: number;
+  /** `innerWidth` × `innerHeight`; the crop scale is the captured width over this width. */
+  viewport: Viewport;
   /** Resolves on the next animation frame. */
   nextFrame: () => Promise<void>;
   send: (message: ContentToBg) => Promise<unknown>;
@@ -27,7 +27,7 @@ export async function takeSnapshot(rect: Rect, io: SnapshotIo): Promise<Snapshot
   await io.nextFrame();
   await io.nextFrame();
   try {
-    const reply = (await io.send({ type: 'snapshot', rect, dpr: io.dpr })) as SnapshotReply | undefined;
+    const reply = (await io.send({ type: 'snapshot', rect, viewport: io.viewport })) as SnapshotReply | undefined;
     return reply ?? { ok: false, message: "Couldn't take the snapshot: the extension didn't answer. Try again." };
   } catch (error) {
     return { ok: false, message: `Couldn't take the snapshot: ${error instanceof Error ? error.message : String(error)}` };

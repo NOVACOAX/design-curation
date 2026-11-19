@@ -1,28 +1,53 @@
 // Messages between the extension's contexts. Each union is discriminated on `type`;
 // later features add their members here.
+import type { Category } from '../../../src/core/categories.ts';
 import type { SaveFields } from './api.ts';
 import type { SaveKind } from './categories.ts';
-import type { Rect } from './geometry.ts';
+import type { Rect, Viewport } from './geometry.ts';
 import type { Settings } from './settings.ts';
+
+/**
+ * Why a recording stopped. `stop` and `escape` are the user; `resize` is the window or zoom changing (the crop would be
+ * wrong); `cap` is the 2 minute limit; `tab-closed` and `navigated` are the tab going away under it.
+ */
+export type RecordStopReason = 'stop' | 'escape' | 'resize' | 'cap' | 'tab-closed' | 'navigated';
+
+/** How a recording went: the clip now in the media store, or why there is none. */
+export type RecordingResult =
+  | { ok: true; captureId: string; mime: string; fileName: string; durationMs: number; reason: RecordStopReason }
+  | { ok: false; message: string };
+
+/** The answer to starting a recording. Only `ok: true` means a recorder is running, so a frame may be shown. */
+export type RecordStartReply = { ok: true } | { ok: false; message: string };
 
 /**
  * Service worker → content script. `ping` answers whether a content script is listening in the tab.
  * `start` begins a save: `srcUrl` is the right-clicked image or video, `linkUrl` the right-clicked link.
+ * `recording-finished` ends this tab's recording; the content script answers `{ handled: true }` only when it is
+ * still showing that recording, and otherwise the worker opens save.html for the clip.
  */
-export type BgToContent = { type: 'ping' } | { type: 'start'; kind: SaveKind; srcUrl?: string; linkUrl?: string };
+export type BgToContent =
+  | { type: 'ping' }
+  | { type: 'start'; kind: SaveKind; srcUrl?: string; linkUrl?: string }
+  | { type: 'recording-finished'; result: RecordingResult };
 
 /**
  * Content script → service worker. `panel-register` hands the worker the init for a panel about to open, under a
  * random nonce that only the content script and the panel's own URL know (ruling R10). `snapshot` asks for the
- * visible tab cropped to `rect` (CSS px; `dpr` is `window.devicePixelRatio`, page zoom included); the content script
+ * visible tab cropped to `rect` (CSS px, in a `viewport` of `innerWidth` × `innerHeight`); the content script
  * has already removed its overlays. The worker answers with a `SnapshotReply`. `notify` shows a failure the page
- * has nowhere else to show.
+ * has nowhere else to show. `record-start` asks for a recording of `rect` and is answered with a
+ * `RecordStartReply` (`dpr` only sizes the capture; the crop scale comes from the frames); `record-stop` ends it. `carry-drop` says a panel's replacement (a snapshot or recording) ended
+ * without a panel, so the notes it carried are thrown away.
  */
 export type ContentToBg =
   | { type: 'open-options' }
   | { type: 'panel-register'; nonce: string; init: PanelInit }
-  | { type: 'snapshot'; rect: Rect; dpr: number }
-  | { type: 'notify'; message: string };
+  | { type: 'snapshot'; rect: Rect; viewport: Viewport }
+  | { type: 'notify'; message: string }
+  | { type: 'record-start'; rect: Rect; viewport: Viewport; dpr: number; host: string }
+  | { type: 'record-stop'; reason: 'stop' | 'escape' | 'resize' }
+  | { type: 'carry-drop' };
 
 /** How a snapshot went: the PNG now in the media store, or why there is none. */
 export type SnapshotReply = { ok: true; captureId: string; mime: 'image/png'; fileName: string } | { ok: false; message: string };
@@ -47,7 +72,12 @@ export type PanelInit = {
   mime?: string;
   videoChoice?: VideoChoice;
   canSnapshot?: boolean;
+  /** What the user had typed and picked in the panel this one replaces (an image now a snapshot, a video now recorded). */
+  carry?: PanelCarry;
 };
+
+/** A panel's notes and category, kept by the worker while a snapshot or recording replaces that panel. */
+export type PanelCarry = { note: string; category: Category };
 
 /**
  * Panel iframe → the content script hosting it. Seen by the page too, so never anything secret (nor the nonce).
@@ -70,18 +100,23 @@ export type HostToPanel = { type: 'media'; nonce: string; blob: Blob | null } | 
 /**
  * Extension page → service worker. `popup-action` runs one of the popup's buttons on its tab, like a menu item.
  * `panel-init` is the panel claiming the init registered under its nonce; the worker answers `{ init }` once.
+ * `panel-carry` is a panel about to be replaced by a snapshot (`for: 'image'`) or a recording handing over its notes
+ * and category, which the next panel of that kind in the tab is opened with (ruling R14).
  */
 export type PageToBg =
   | { type: 'ensure-offscreen' }
   | { type: 'popup-action'; kind: SaveKind; tabId: number }
-  | { type: 'panel-init'; nonce: string };
+  | { type: 'panel-init'; nonce: string }
+  | ({ type: 'panel-carry'; for: 'image' | 'recording' } & PanelCarry);
 
 /**
  * Anything sent to the offscreen document carries `target: 'offscreen'`; its listener ignores the rest and the
  * service worker ignores these. The offscreen document has no chrome.storage, so an upload carries the settings.
  * The upload reads its file from the media store by `captureId`; without one, `payload.url` is what gets saved.
- * A `snapshot` crops the captured tab (`dataUrl`) to `rect` × `dpr`, stores the PNG and answers a `SnapshotReply`;
- * `host` (a bare hostname) names the file.
+ * A `snapshot` crops the captured tab (`dataUrl`) to `rect`, scaled by the image's width over `viewport.width`,
+ * stores the PNG and answers a `SnapshotReply`; `host` (a bare hostname) names the file.
+ * A `record` opens the tab stream `streamId` and records `rect` of it, answering a `RecordStartReply` once it runs;
+ * `record-stop` ends it, and the result comes back later as a `RecordFinished`.
  */
 export type OffscreenRequest =
   | {
@@ -91,7 +126,12 @@ export type OffscreenRequest =
       captureId?: string;
       payload: SaveFields & { url?: string };
     }
-  | { target: 'offscreen'; type: 'snapshot'; dataUrl: string; rect: Rect; dpr: number; host: string };
+  | { target: 'offscreen'; type: 'snapshot'; dataUrl: string; rect: Rect; viewport: Viewport; host: string }
+  | { target: 'offscreen'; type: 'record'; streamId: string; rect: Rect; viewport: Viewport; dpr: number; host: string; tabId: number }
+  | { target: 'offscreen'; type: 'record-stop'; reason: RecordStopReason };
+
+/** Offscreen document → service worker, whenever a recording ends: the clip (or why not) for tab `tabId`. */
+export type RecordFinished = { type: 'record-finished'; tabId: number; result: RecordingResult };
 
 /** Offscreen document → whoever is listening (the panel). Broadcast while an upload with a `captureId` runs. */
 export type UploadProgress = { type: 'upload-progress'; captureId: string; fraction: number };

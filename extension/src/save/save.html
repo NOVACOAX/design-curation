@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Save recording · Design Curation</title>
+    <link rel="stylesheet" href="../shared/styles.css" />
+    <link rel="stylesheet" href="../panel/panel.css" />
+    <style>
+      /* The build puts linked stylesheets after this block, so these selectors outrank theirs. */
+      html body { min-height: 100vh; display: grid; justify-items: center; align-content: start; padding: 12vh 16px; background: var(--chip); }
+      html body .panel { width: min(100%, 440px); box-shadow: 0 10px 30px rgba(27, 23, 18, 0.18); }
+      html body .preview .media { max-height: 50vh; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./save.ts"></script>
+  </body>
+</html>
