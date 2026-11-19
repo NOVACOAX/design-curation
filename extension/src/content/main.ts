@@ -5,7 +5,8 @@ import { planImageSave, planVideoSave } from '../shared/mediaPlan.ts';
 import type { BgToContent, PanelInit } from '../shared/messages.ts';
 import { getVideoSitePref } from '../shared/videoPref.ts';
 import { fetchMedia } from './fetchMedia.ts';
-import { focusPanel, openPanel } from './panelHost.ts';
+import { trackContextTarget } from './contextTarget.ts';
+import { focusPanel, isPanelOpen, openPanel } from './panelHost.ts';
 import { TabSession } from './session.ts';
 
 type Start = Extract<BgToContent, { type: 'start' }>;
@@ -19,32 +20,15 @@ if (!loaded.designCurationContent) {
 
 function listen(): void {
   const session = new TabSession();
-  /** What was last right-clicked, so a menu item can find the image or video element behind its srcUrl. */
-  let contextTarget: Element | null = null;
-
-  document.addEventListener(
-    'contextmenu',
-    event => {
-      const target = event.composedPath()[0];
-      contextTarget = target instanceof Element ? target : null;
-    },
-    true,
-  );
-
-  function findElement<K extends 'img' | 'video'>(tag: K, srcUrl: string | undefined): HTMLElementTagNameMap[K] | null {
-    const near = contextTarget?.closest(tag);
-    if (near) return near as HTMLElementTagNameMap[K];
-    if (!srcUrl) return null;
-    return [...document.querySelectorAll(tag)].find(el => el.currentSrc === srcUrl || el.src === srcUrl) ?? null;
-  }
+  const contextTarget = trackContextTarget(document);
 
   const pageInit = (kind: SaveKind) => ({ kind, tabUrl: location.href, pageTitle: document.title });
 
   /** Task 8 replaces this: record the video element's on-screen box. For now the panel has just closed. */
   function onRecordElement(_video: HTMLVideoElement | null): void {}
 
-  function showPanel(init: PanelInit, media?: Promise<Blob | null>, video: HTMLVideoElement | null = null): void {
-    openPanel(init, media, message => {
+  function showPanel(init: PanelInit, media?: Promise<Blob | null>, video: HTMLVideoElement | null = null): Promise<void> {
+    return openPanel(init, media, message => {
       if (message.type === 'close') session.end();
       if (message.type === 'record-element') {
         session.end();
@@ -53,19 +37,18 @@ function listen(): void {
     });
   }
 
-  function saveImage(srcUrl: string | undefined): void {
-    const img = findElement('img', srcUrl);
+  function saveImage(srcUrl: string | undefined): Promise<void> {
+    const img = contextTarget.take('img', srcUrl);
     const plan = planImageSave(img ?? { currentSrc: srcUrl ?? '', src: srcUrl ?? '' });
     if (plan.kind === 'snapshot-element') {
       // No address to fetch: the panel reports it can't get the image (Task 7 snapshots the element instead).
-      showPanel(pageInit('image'), Promise.resolve(null));
-      return;
+      return showPanel(pageInit('image'), Promise.resolve(null));
     }
-    showPanel({ ...pageInit('image'), fetchUrl: plan.url, convertToPng: plan.convertToPng }, fetchMedia(plan.url));
+    return showPanel({ ...pageInit('image'), fetchUrl: plan.url, convertToPng: plan.convertToPng }, fetchMedia(plan.url));
   }
 
   async function saveVideo(srcUrl: string | undefined): Promise<void> {
-    const video = findElement('video', srcUrl);
+    const video = contextTarget.take('video', srcUrl);
     const sitePref = await getVideoSitePref(location.hostname).catch(() => undefined);
     const plan = planVideoSave(video ?? { currentSrc: srcUrl ?? '' }, location.href, sitePref);
     const box = video?.getBoundingClientRect();
@@ -75,21 +58,28 @@ function listen(): void {
       plan.fileUrl && plan.primary !== 'choose'
         ? { primary: plan.primary, fileUrl: plan.fileUrl, canRecord }
         : { primary: 'choose' as const, canRecord };
-    showPanel({ ...pageInit('video'), videoChoice }, plan.fileUrl ? fetchMedia(plan.fileUrl) : Promise.resolve(null), video);
+    await showPanel({ ...pageInit('video'), videoChoice }, plan.fileUrl ? fetchMedia(plan.fileUrl) : Promise.resolve(null), video);
   }
 
   async function start(message: Start): Promise<void> {
     const { kind } = message;
+    // A panel the page removed behind our back no longer holds the tab.
+    if (session.state === 'panel' && !isPanelOpen()) session.end();
     if (kind === 'snapshot' || kind === 'recording') {
       // Tasks 7 and 8 add the area selection here. Until then only the guard runs, so nothing stacks.
       if (session.begin('selecting')) session.end();
       return;
     }
+    if (kind === 'link' && !message.linkUrl) {
+      // The worker refuses these with a notification; never fall back to saving the page instead.
+      console.error('Design Curation: a link save arrived without the link');
+      return;
+    }
     if (!session.begin('panel', focusPanel)) return;
     try {
-      if (kind === 'page') showPanel({ ...pageInit('page'), url: location.href });
-      else if (kind === 'link') showPanel({ ...pageInit('link'), url: message.linkUrl ?? location.href });
-      else if (kind === 'image') saveImage(message.srcUrl);
+      if (kind === 'page') await showPanel({ ...pageInit('page'), url: location.href });
+      else if (kind === 'link') await showPanel({ ...pageInit('link'), url: message.linkUrl });
+      else if (kind === 'image') await saveImage(message.srcUrl);
       else await saveVideo(message.srcUrl);
     } catch (error) {
       console.error('Design Curation could not open the save panel', error);

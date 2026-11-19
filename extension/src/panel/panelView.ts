@@ -24,6 +24,8 @@ export type PanelView = {
   status: HTMLElement;
   save: HTMLButtonElement;
   done: HTMLElement;
+  /** Errors that aren't about the save itself (Open failing), shown in any state. */
+  notice: HTMLElement;
 };
 
 type Props = Record<string, string | boolean>;
@@ -66,6 +68,7 @@ export function buildView(doc: Document): PanelView {
     el(doc, 'div', { class: 'actions' }, [save]),
   ]);
   const done = el(doc, 'div', { class: 'done', role: 'status', hidden: true });
+  const notice = el(doc, 'p', { class: 'notice', role: 'alert', hidden: true });
 
   doc.body.append(
     el(doc, 'main', { class: 'panel' }, [
@@ -74,9 +77,10 @@ export function buildView(doc: Document): PanelView {
       choice,
       form,
       done,
+      notice,
     ]),
   );
-  return { close, preview, choice, form, chips, notes, progress, bar, status, save, done };
+  return { close, preview, choice, form, chips, notes, progress, bar, status, save, done, notice };
 }
 
 /** A page or link: its title (or address) and host. */

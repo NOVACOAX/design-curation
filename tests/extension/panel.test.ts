@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { TabSession } from '../../extension/src/content/session.ts';
-import { panelController, resolveMedia } from '../../extension/src/panel/panel.ts';
-import type { PanelDeps } from '../../extension/src/panel/panel.ts';
+import { bootPanel, panelController, resolveMedia } from '../../extension/src/panel/panel.ts';
+import type { BootEnv, PanelDeps } from '../../extension/src/panel/panel.ts';
 import type { SaveResult } from '../../extension/src/shared/api.ts';
 import { guessCategory } from '../../extension/src/shared/categories.ts';
 import type { PanelInit } from '../../extension/src/shared/messages.ts';
@@ -212,6 +212,129 @@ describe('panelController', () => {
     expect(withMedia.discard).toHaveBeenCalledWith('cap-1');
     expect(withMedia.post).toHaveBeenCalledWith({ type: 'close' });
     expect(withMedia.upload).not.toHaveBeenCalled();
+  });
+});
+
+describe('panelController while saving and after', () => {
+  test('Esc and × do nothing while an upload runs, and the result still shows', async () => {
+    let finish!: (r: SaveResult) => void;
+    const deps = setup(pageInit, undefined, { upload: vi.fn(() => new Promise<SaveResult>(r => (finish = r))) });
+    notes().value = 'mid-upload';
+    key(notes(), 'Enter');
+    await flush();
+    key(notes(), 'Escape');
+    document.querySelector<HTMLButtonElement>('button.close')!.click();
+    await flush();
+    expect(deps.post).not.toHaveBeenCalledWith({ type: 'close' });
+
+    finish({ kind: 'error', message: 'The server answered 500.', retryable: true });
+    await flush();
+    expect(text()).toContain('The server answered 500.');
+    expect(notes().value).toBe('mid-upload');
+    // Once the upload is over, Esc closes again.
+    key(notes(), 'Escape');
+    await flush();
+    expect(deps.post).toHaveBeenCalledWith({ type: 'close' });
+  });
+
+  test('offers Retry only for a retryable error; Save stays for after a settings fix', async () => {
+    const deps = setup(pageInit, { kind: 'error', message: 'Wrong token. Check the extension settings.', retryable: false });
+    key(notes(), 'Enter');
+    await flush();
+    expect(text()).toContain('Wrong token.');
+    expect(button('Retry')).toBeUndefined();
+    const save = document.querySelector<HTMLButtonElement>('[data-action="save"]')!;
+    expect(save.hidden).toBe(false);
+    save.click();
+    await flush();
+    expect(deps.upload).toHaveBeenCalledTimes(2);
+  });
+
+  test('a failing Open is shown and keeps the saved panel open; failing to remember is harmless', async () => {
+    vi.useFakeTimers();
+    const deps = setup(pageInit, { kind: 'saved', id: 42 }, {
+      remember: vi.fn(async () => {
+        throw new Error('storage full');
+      }),
+      rememberVideoChoice: vi.fn(async () => {
+        throw new Error('storage full');
+      }),
+      openRef: vi.fn(async () => {
+        throw new Error('Set the server address and token in the extension settings to open refs.');
+      }),
+    });
+    key(notes(), 'Enter');
+    await vi.advanceTimersByTimeAsync(0);
+    button('Open')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(text()).toContain('Set the server address and token');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(deps.post).not.toHaveBeenCalledWith({ type: 'close' });
+  });
+});
+
+describe('bootPanel', () => {
+  const NONCE = '0b7c7f0e-6c2a-4c55-9f0e-3a1d2b4c5d6e';
+  const imageInit: PanelInit = { kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A', fetchUrl: 'https://cdn.example.com/x.png' };
+
+  function env(extra: Partial<BootEnv> = {}) {
+    const fetchSpy = vi.fn(async () => null as Blob | null);
+    const deps = vi.fn<BootEnv['deps']>((_init, channel) => ({
+      upload: vi.fn(async () => ({ kind: 'saved', id: 1 }) as SaveResult),
+      remember: vi.fn(),
+      openRef: vi.fn(),
+      post: channel.post,
+      media: async () => (await channel.hostMedia) ?? fetchSpy(),
+      store: vi.fn(async () => 'cap'),
+    }));
+    const requestInit = vi.fn<BootEnv['requestInit']>(async nonce => (nonce === NONCE ? imageInit : null));
+    return { fetchSpy, deps, requestInit, value: { win: window, doc: document, nonce: NONCE, requestInit, deps, ...extra } as BootEnv };
+  }
+
+  /** A message as the page (the parent window) would post it. */
+  const fromParent = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { data, source: window, origin: 'https://example.com' }));
+
+  test('without a nonce, or with one the worker does not know, nothing mounts and nothing is fetched', async () => {
+    const noNonce = env({ nonce: '' });
+    const pending = bootPanel(noNonce.value);
+    // A page that embeds panel.html posts its own init and media.
+    fromParent({ type: 'init', init: imageInit });
+    fromParent({ type: 'media', blob: new Blob(['x'], { type: 'image/png' }) });
+    expect(await pending).toBeNull();
+    expect(noNonce.requestInit).not.toHaveBeenCalled();
+    expect(noNonce.deps).not.toHaveBeenCalled();
+    expect(noNonce.fetchSpy).not.toHaveBeenCalled();
+    expect(document.querySelector('textarea')).toBeNull();
+    expect(text()).toContain('no save behind it');
+
+    document.body.innerHTML = '';
+    const unknown = env({ nonce: 'f'.repeat(36) });
+    expect(await bootPanel(unknown.value)).toBeNull();
+    expect(unknown.requestInit).toHaveBeenCalledWith('f'.repeat(36));
+    expect(unknown.deps).not.toHaveBeenCalled();
+    expect(unknown.fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('host media counts only with the nonce, and only after the worker verified the init', async () => {
+    const e = env();
+    const channel = await bootPanel(e.value);
+    expect(channel).not.toBeNull();
+    expect(e.requestInit).toHaveBeenCalledWith(NONCE);
+    expect(e.deps.mock.calls[0]![0]).toEqual(imageInit);
+
+    let got: Blob | null | undefined;
+    void channel!.hostMedia.then(b => (got = b));
+    const forged = new Blob(['forged'], { type: 'image/png' });
+    fromParent({ type: 'media', blob: forged });
+    fromParent({ type: 'media', nonce: 'wrong', blob: forged });
+    await flush();
+    expect(got).toBeUndefined();
+
+    const real = new Blob(['real'], { type: 'image/png' });
+    fromParent({ type: 'media', nonce: NONCE, blob: real });
+    await flush();
+    expect(got).toBe(real);
+    expect(e.fetchSpy).not.toHaveBeenCalled();
   });
 });
 

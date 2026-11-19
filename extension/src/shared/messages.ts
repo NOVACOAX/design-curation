@@ -10,8 +10,11 @@ import type { Settings } from './settings.ts';
  */
 export type BgToContent = { type: 'ping' } | { type: 'start'; kind: SaveKind; srcUrl?: string; linkUrl?: string };
 
-/** Content script → service worker. */
-export type ContentToBg = { type: 'open-options' };
+/**
+ * Content script → service worker. `panel-register` hands the worker the init for a panel about to open, under a
+ * random nonce that only the content script and the panel's own URL know (ruling R10).
+ */
+export type ContentToBg = { type: 'open-options' } | { type: 'panel-register'; nonce: string; init: PanelInit };
 
 /** A right-clicked video, as the content script found it. `primary: 'choose'` means the file can't be had. */
 export type VideoChoice = { fileUrl?: string; canRecord: boolean; primary: 'link' | 'file' | 'choose' };
@@ -33,22 +36,28 @@ export type PanelInit = {
   videoChoice?: VideoChoice;
 };
 
-/** Panel iframe → the content script hosting it. Seen by the page too, so never anything secret. */
+/** Panel iframe → the content script hosting it. Seen by the page too, so never anything secret (nor the nonce). */
 export type PanelToHost =
-  | { type: 'ready' }
   | { type: 'close' }
   | { type: 'resize'; height: number }
   | { type: 'record-element' }
   | { type: 'saved' };
 
 /**
- * Content script host → panel iframe. For an image or video save the host always follows `init` with one
- * `media` message: the bytes the page fetched, or null when it couldn't.
+ * Content script host → panel iframe. Each carries the panel's nonce; the panel drops anything without it. The panel
+ * gets its init from the service worker, never from a message. For an image or video save the host sends one
+ * `media` message once the iframe has loaded: the bytes the page fetched, or null when it couldn't.
  */
-export type HostToPanel = { type: 'init'; init: PanelInit } | { type: 'media'; blob: Blob | null } | { type: 'focus' };
+export type HostToPanel = { type: 'media'; nonce: string; blob: Blob | null } | { type: 'focus'; nonce: string };
 
-/** Extension page → service worker. `popup-action` runs one of the popup's buttons on its tab, like a menu item. */
-export type PageToBg = { type: 'ensure-offscreen' } | { type: 'popup-action'; kind: SaveKind; tabId: number };
+/**
+ * Extension page → service worker. `popup-action` runs one of the popup's buttons on its tab, like a menu item.
+ * `panel-init` is the panel claiming the init registered under its nonce; the worker answers `{ init }` once.
+ */
+export type PageToBg =
+  | { type: 'ensure-offscreen' }
+  | { type: 'popup-action'; kind: SaveKind; tabId: number }
+  | { type: 'panel-init'; nonce: string };
 
 /**
  * Anything sent to the offscreen document carries `target: 'offscreen'`; its listener ignores the rest and the

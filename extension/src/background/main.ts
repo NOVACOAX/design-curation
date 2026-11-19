@@ -7,6 +7,7 @@ import type { BgToContent, ContentToBg, OffscreenRequest, PageToBg } from '../sh
 import { sweepMedia } from '../shared/mediaStore.ts';
 import { getSettings } from '../shared/settings.ts';
 import type { Settings } from '../shared/settings.ts';
+import { registerPanelInit, takePanelInit } from './panelInits.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
 let creating: Promise<void> | null = null;
@@ -51,7 +52,11 @@ async function run(tab: chrome.tabs.Tab | undefined, message: Start): Promise<vo
     await chrome.runtime.openOptionsPage();
     return;
   }
-  if (tab?.id === undefined) return;
+  if (tab?.id === undefined) {
+    console.error('Design Curation: no tab to run this action on', message);
+    return;
+  }
+  if (message.kind === 'link' && !message.linkUrl) return notify("Couldn't tell which link was clicked. Try again.");
   if (await deliver(tab.id, message)) return;
   await saveWithoutPage(tab, message, settings);
 }
@@ -126,10 +131,29 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   await run(target, { type: 'start', kind });
 });
 
-chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target?: string }, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target?: string }, sender, sendResponse) => {
   if ('target' in message && message.target === 'offscreen') return;
   const m = message as ContentToBg | PageToBg;
   if (m.type === 'open-options') void chrome.runtime.openOptionsPage();
+  if (m.type === 'panel-register') {
+    // Only a content script in a tab registers panels.
+    if (sender.tab?.id === undefined) return;
+    registerPanelInit(chrome.storage.session, m.nonce, m.init, sender.tab.id).then(
+      ok => sendResponse({ ok }),
+      error => {
+        console.error('Could not register the save panel', error);
+        sendResponse({ ok: false });
+      },
+    );
+    return true;
+  }
+  if (m.type === 'panel-init') {
+    takePanelInit(chrome.storage.session, m.nonce, sender.tab?.id).then(
+      init => sendResponse({ init }),
+      () => sendResponse({ init: null }),
+    );
+    return true;
+  }
   if (m.type === 'popup-action') {
     void chrome.tabs.get(m.tabId).then(
       tab => run(tab, { type: 'start', kind: m.kind }),

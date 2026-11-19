@@ -10,7 +10,7 @@ import { getCategoryMemory, guessCategory, rememberCategory } from '../shared/ca
 import type { CategoryMemory, SaveKind } from '../shared/categories.ts';
 import { fileNameFor } from '../shared/mediaPlan.ts';
 import { deleteMedia, putMedia } from '../shared/mediaStore.ts';
-import type { HostToPanel, OffscreenRequest, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
+import type { HostToPanel, OffscreenRequest, PageToBg, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
 import { getSettings } from '../shared/settings.ts';
 import { rememberVideoSitePref } from '../shared/videoPref.ts';
 import { buildView, el, mediaPreview, pagePreview } from './panelView.ts';
@@ -51,6 +51,24 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
   let busy = false;
   let saved = false;
   let closing = false;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Storage writes after a save are best-effort: failing to remember must not surface as an unhandled rejection. */
+  const quietly = (work: () => unknown) => void Promise.resolve().then(work).catch(() => {});
+  /** Opens a ref in the app; a failure (no settings) is shown, and keeps a saved panel open so it can be read. */
+  const openRef = (id: number) => {
+    const fail = (error: unknown) => {
+      clearTimeout(closeTimer);
+      doc.body.classList.remove('saved');
+      view.notice.textContent = error instanceof Error ? error.message : String(error);
+      view.notice.hidden = false;
+    };
+    try {
+      void Promise.resolve(deps.openRef(id)).catch(fail);
+    } catch (error) {
+      fail(error);
+    }
+  };
 
   // --- the category chips
   const showCategory = () => {
@@ -188,37 +206,42 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     if (result.kind === 'saved') return showSaved(result.id, request);
     if (result.kind === 'duplicate') {
       setStatus(`Already in the library as #${result.id}`, '', [
-        ['Open', () => deps.openRef(result.id)],
+        ['Open', () => openRef(result.id)],
         ['Save anyway', () => void save(true)],
       ]);
     } else {
-      setStatus(result.message, 'error', [['Retry', () => void save(force)]]);
+      // Retry only when sending the same thing again could work; otherwise Save stays for after a settings fix.
+      setStatus(result.message, 'error', result.retryable ? [['Retry', () => void save(force)]] : []);
     }
     refresh();
   }
 
   function showSaved(id: number, request: PanelSave): void {
     saved = true;
-    void deps.remember(kind, category);
-    if (videoMode === 'link-or-file') void deps.rememberVideoChoice?.(videoPick);
+    quietly(() => deps.remember(kind, category));
+    if (videoMode === 'link-or-file') quietly(() => deps.rememberVideoChoice?.(videoPick));
     // A file the offscreen uploader sent is gone from the store; one that stayed behind (a link was saved) goes now.
     if (captureId && !request.captureId) void deps.discard?.(captureId).catch(() => {});
     deps.post({ type: 'saved' });
     const open = el(doc, 'button', { type: 'button', class: 'link' }, ['Open']);
-    open.addEventListener('click', () => deps.openRef(id));
+    open.addEventListener('click', () => openRef(id));
     view.form.hidden = true;
     view.choice.hidden = true;
     view.done.hidden = false;
     view.done.replaceChildren(`Saved · #${id} · `, open);
     doc.body.classList.add('saved');
-    setTimeout(() => deps.post({ type: 'close' }), SAVED_CLOSE_MS);
+    closeTimer = setTimeout(() => deps.post({ type: 'close' }), SAVED_CLOSE_MS);
   }
 
-  /** Closes without saving. Media nobody saved is thrown away; an upload in flight finishes on its own. */
+  /**
+   * Closes without saving, throwing away media nobody saved. Ignored while an upload runs: the user must see whether
+   * it saved, and keep his notes if it didn't.
+   */
   async function close(): Promise<void> {
-    if (closing) return;
+    if (closing || busy) return;
     closing = true;
-    if (captureId && !saved && !busy) await deps.discard?.(captureId).catch(() => {});
+    clearTimeout(closeTimer);
+    if (captureId && !saved) await deps.discard?.(captureId).catch(() => {});
     deps.post({ type: 'close' });
   }
 
@@ -317,65 +340,125 @@ function hostnameOf(url: string): string {
   }
 }
 
-/** Runs when panel.html loads in the extension: waits for the host's `init`, then mounts the panel. */
-function boot(): void {
-  let hostOrigin = '*';
-  let started = false;
-  // Only lifecycle messages go to the host, never settings: the page sees them too.
-  const post = (message: PanelToHost) => window.parent.postMessage(message, hostOrigin);
+/** The panel's line back to the content script that opened it. */
+export type HostChannel = {
+  post: (message: PanelToHost) => void;
+  /** The bytes the page fetched, once the host sends them (null when it couldn't). */
+  hostMedia: Promise<Blob | null>;
+};
+
+export type BootEnv = {
+  win: Window;
+  doc: Document;
+  /** From the iframe URL's fragment; only the content script that registered the init knows it. */
+  nonce: string;
+  /** Claims the init the content script registered with the service worker. Null when there is none. */
+  requestInit: (nonce: string) => Promise<PanelInit | null>;
+  /** The controller's dependencies, built only once the init is verified (they can fetch and store). */
+  deps: (init: PanelInit, channel: HostChannel) => PanelDeps | Promise<PanelDeps>;
+};
+
+/**
+ * Mounts the panel, trusting nothing the page could send (ruling R10). The init comes from the service worker
+ * under the nonce in the panel's URL; host messages count only from the parent window and with that nonce.
+ * Without a verified init it shows a dead panel that can only close: no fetch, no store, no save.
+ */
+export async function bootPanel(env: BootEnv): Promise<HostChannel | null> {
+  const { win, doc, nonce } = env;
   let fromHost: (blob: Blob | null) => void = () => {};
   const hostMedia = new Promise<Blob | null>(resolve => (fromHost = resolve));
+  const listener = (event: MessageEvent) => {
+    if (event.source !== win.parent) return;
+    const message = event.data as HostToPanel | undefined;
+    if (!nonce || message?.nonce !== nonce) return;
+    if (message.type === 'media') fromHost(message.blob instanceof Blob ? message.blob : null);
+    else if (message.type === 'focus') doc.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')?.focus();
+  };
+  win.addEventListener('message', listener);
 
-  async function start(init: PanelInit): Promise<void> {
-    const host = hostnameOf(init.tabUrl);
-    const mediaKind = init.kind === 'video' ? 'video' : 'image';
-    panelController(document, init, {
-      upload: uploadViaOffscreen,
-      remember: rememberCategory,
-      openRef: async id => {
-        const settings = await getSettings();
-        if (settings) await chrome.tabs.create({ url: refUrl(settings, id) });
-      },
-      post,
-      memory: await getCategoryMemory().catch(() => ({})),
-      media: async () =>
-        resolveMedia(
-          {
-            kind: mediaKind,
-            fromPage: await hostMedia,
-            url: init.kind === 'video' ? init.videoChoice?.fileUrl : init.fetchUrl,
-            convertToPng: init.convertToPng,
-          },
-          { fetch: fetchMedia, toPng },
-        ),
-      store: async blob => {
-        const id = crypto.randomUUID();
-        await putMedia({ id, blob, mime: blob.type, fileName: fileNameFor(mediaKind, host, blob.type, new Date()) });
-        return id;
-      },
-      discard: deleteMedia,
-      rememberVideoChoice: choice => rememberVideoSitePref(host, choice),
-    });
-    const panel = document.querySelector('.panel');
-    if (panel) {
-      new ResizeObserver(() => post({ type: 'resize', height: Math.ceil(panel.getBoundingClientRect().height) })).observe(panel);
-    }
+  const init = nonce ? await env.requestInit(nonce).catch(() => null) : null;
+  if (!init) {
+    win.removeEventListener('message', listener);
+    showDeadPanel(win, doc);
+    return null;
   }
 
-  window.addEventListener('message', (event: MessageEvent<HostToPanel>) => {
-    if (event.source !== window.parent) return;
-    const message = event.data;
-    if (message?.type === 'init' && !started) {
-      started = true;
-      if (event.origin !== 'null') hostOrigin = event.origin;
-      void start(message.init);
-    } else if (message?.type === 'media') {
-      fromHost(message.blob instanceof Blob ? message.blob : null);
-    } else if (message?.type === 'focus') {
-      document.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')?.focus();
-    }
-  });
-  post({ type: 'ready' });
+  let origin = '*';
+  try {
+    const tabOrigin = new URL(init.tabUrl).origin;
+    if (tabOrigin !== 'null') origin = tabOrigin;
+  } catch {
+    // Keep '*': these messages carry nothing secret.
+  }
+  // Only lifecycle messages go to the host, never settings or the nonce: the page sees them too.
+  const channel: HostChannel = { post: message => win.parent.postMessage(message, origin), hostMedia };
+  panelController(doc, init, await env.deps(init, channel));
+  return channel;
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime?.id) boot();
+/** What a panel shows when it has no verified save behind it (opened by a page, or the init was already claimed). */
+function showDeadPanel(win: Window, doc: Document): void {
+  const close = el(doc, 'button', { type: 'button', class: 'close', 'aria-label': 'Close' }, ['×']);
+  close.addEventListener('click', () => win.parent.postMessage({ type: 'close' } satisfies PanelToHost, '*'));
+  doc.body.append(
+    el(doc, 'main', { class: 'panel' }, [
+      el(doc, 'header', { class: 'head' }, [el(doc, 'h1', { class: 'panel-title' }, ['Add to Design Curation']), close]),
+      el(doc, 'p', { class: 'notice' }, ['This panel has no save behind it. Close it and start the save again.']),
+    ]),
+  );
+}
+
+/** The real dependencies: the media store, the offscreen uploader and chrome.storage. */
+async function realDeps(init: PanelInit, channel: HostChannel): Promise<PanelDeps> {
+  const host = hostnameOf(init.tabUrl);
+  const mediaKind = init.kind === 'video' ? 'video' : 'image';
+  return {
+    upload: uploadViaOffscreen,
+    remember: rememberCategory,
+    openRef: async id => {
+      const settings = await getSettings();
+      if (!settings) throw new Error('Set the server address and token in the extension settings to open refs.');
+      await chrome.tabs.create({ url: refUrl(settings, id) });
+    },
+    post: channel.post,
+    memory: await getCategoryMemory().catch(() => ({})),
+    media: async () =>
+      resolveMedia(
+        {
+          kind: mediaKind,
+          fromPage: await channel.hostMedia,
+          url: init.kind === 'video' ? init.videoChoice?.fileUrl : init.fetchUrl,
+          convertToPng: init.convertToPng,
+        },
+        { fetch: fetchMedia, toPng },
+      ),
+    store: async blob => {
+      const id = crypto.randomUUID();
+      await putMedia({ id, blob, mime: blob.type, fileName: fileNameFor(mediaKind, host, blob.type, new Date()) });
+      return id;
+    },
+    discard: deleteMedia,
+    rememberVideoChoice: choice => rememberVideoSitePref(host, choice),
+  };
+}
+
+/** Runs when panel.html loads in the extension. */
+async function boot(): Promise<void> {
+  const channel = await bootPanel({
+    win: window,
+    doc: document,
+    nonce: location.hash.slice(1),
+    requestInit: async nonce => {
+      const message: PageToBg = { type: 'panel-init', nonce };
+      const reply = (await chrome.runtime.sendMessage(message)) as { init?: PanelInit | null } | undefined;
+      return reply?.init ?? null;
+    },
+    deps: realDeps,
+  });
+  const panel = document.querySelector('.panel');
+  if (channel && panel) {
+    new ResizeObserver(() => channel.post({ type: 'resize', height: Math.ceil(panel.getBoundingClientRect().height) })).observe(panel);
+  }
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.id) void boot();
