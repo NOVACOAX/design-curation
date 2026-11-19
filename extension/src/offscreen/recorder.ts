@@ -7,6 +7,7 @@ import { fileNameFor } from '../shared/mediaPlan.ts';
 import type { StoredMedia } from '../shared/mediaStore.ts';
 import { RECORDING_CAP_MS } from '../shared/messages.ts';
 import type { OffscreenRequest, RecordingResult, RecordStartReply, RecordStopReason } from '../shared/messages.ts';
+import { startTicks } from './ticker.ts';
 
 type RecordRequest = Extract<OffscreenRequest, { type: 'record' }>;
 
@@ -162,9 +163,13 @@ function firstFrame(video: HTMLVideoElement): Promise<void> {
 
 /**
  * Frames drawn per second. The offscreen document is never rendered, so requestVideoFrameCallback and
- * requestAnimationFrame never fire there (a real recording got one frame); a timer does.
+ * requestAnimationFrame never fire there (a real recording got one frame); a timer does. The timer runs in a
+ * worker (ticker.ts), since the page's own timers are throttled once the document has been hidden a while.
  */
 const FPS = 30;
+
+/** The frame clock's worker. Kept as one literal `new Worker(new URL(…))` so Vite builds and links the file. */
+const tickerWorker = () => new Worker(new URL('./ticker.worker.ts', import.meta.url), { type: 'module' });
 
 /**
  * Opens tab stream `request.streamId` at the tab's real pixel size, draws `request.rect` of each frame to a canvas
@@ -209,8 +214,7 @@ export async function captureTab(request: RecordRequest, onEnded: () => void): P
 
     const draw = () => context.drawImage(video, crop.x, crop.y, out.width, out.height, 0, 0, out.width, out.height);
     draw();
-    const ticker = setInterval(draw, 1000 / FPS);
-    cleanups.push(() => clearInterval(ticker));
+    cleanups.push(startTicks(tickerWorker, draw, 1000 / FPS));
 
     const audio = new AudioContext();
     cleanups.push(() => void audio.close().catch(() => {}));

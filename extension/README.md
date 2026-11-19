@@ -62,3 +62,4 @@ Run this in your own Chrome on the Mac before calling a change to capture or rec
 14. On the settings page, `http://design.home`, the LAN address and the Tailscale address each show "Connected · N refs".
 15. At 125% page zoom, record an area. The clip matches the box.
 16. While recording in one tab, start Record area in another. The recording tab comes to the front with "Already recording in another tab."
+17. Do one save, wait 6+ minutes without touching the extension, then record 5 s of a silent animated page: the clip plays smoothly (not a frozen frame).
