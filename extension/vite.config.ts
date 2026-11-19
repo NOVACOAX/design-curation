@@ -8,7 +8,7 @@ import type { Plugin } from 'vite';
 const here = import.meta.dirname;
 const src = path.join(here, 'src');
 const outDir = path.join(here, 'dist');
-const PAGES = ['options', 'popup', 'panel'];
+const PAGES = ['options', 'popup', 'panel', 'offscreen'];
 
 /** Moves each page from dist/<name>/<name>.html to dist/<name>.html, and copies the manifest and icons. */
 function extensionLayout(): Plugin {
