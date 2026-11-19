@@ -92,4 +92,32 @@ describe('handleUpload', () => {
     await handleUpload(request({ payload: { category: 'web', pageUrl: 'https://example.com/p' } }), deps);
     expect(upload.mock.calls[0]![1]).toMatchObject({ pageUrl: 'https://example.com/p' });
   });
+
+  test('a delete that fails after a save still answers saved', async () => {
+    const { deps } = setup({ kind: 'saved', id: 7 });
+    deps.deleteMedia = vi.fn(async () => {
+      throw new Error('quota');
+    });
+    expect(await handleUpload(request(), deps)).toEqual({ kind: 'saved', id: 7 });
+    expect(deps.deleteMedia).toHaveBeenCalledWith('cap1');
+  });
+
+  test('a getMedia that rejects answers a retryable error instead of rejecting', async () => {
+    const { deps, upload } = setup({ kind: 'saved', id: 1 });
+    deps.getMedia = vi.fn(async () => {
+      throw new Error('db blocked');
+    });
+    const result = await handleUpload(request(), deps);
+    expect(result).toMatchObject({ kind: 'error', retryable: true });
+    expect((result as Extract<SaveResult, { kind: 'error' }>).message).toContain('db blocked');
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  test('an upload that throws answers a retryable error', async () => {
+    const { deps } = setup({ kind: 'saved', id: 1 });
+    deps.upload = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    expect(await handleUpload(request(), deps)).toMatchObject({ kind: 'error', retryable: true });
+  });
 });

@@ -18,8 +18,18 @@ const error = (message: string): SaveResult => ({ kind: 'error', message, retrya
 /**
  * Uploads a stored capture (when `captureId` is set) or a bare url. The stored media is deleted only after
  * `saved`: on an error or a duplicate the panel may retry or force, and needs it still there.
+ * Never rejects: anything unexpected becomes a retryable error, so the caller always gets an answer.
  */
 export async function handleUpload(req: UploadRequest, deps: UploadDeps): Promise<SaveResult> {
+  try {
+    return await run(req, deps);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    return { kind: 'error', message: `The upload failed: ${reason}`, retryable: true };
+  }
+}
+
+async function run(req: UploadRequest, deps: UploadDeps): Promise<SaveResult> {
   const { captureId, payload, settings } = req;
   if (captureId === undefined) {
     if (!payload.url) return error('There is nothing to upload.');
@@ -35,6 +45,9 @@ export async function handleUpload(req: UploadRequest, deps: UploadDeps): Promis
     { ...fields, file: media.blob, fileName: media.fileName },
     { onProgress: fraction => deps.progress(captureId, fraction) },
   );
-  if (result.kind === 'saved') await deps.deleteMedia(captureId);
+  if (result.kind === 'saved') {
+    // The ref is saved; a failed cleanup must not turn that into an error. The 24 h sweep clears the leftover.
+    await deps.deleteMedia(captureId).catch(() => {});
+  }
   return result;
 }

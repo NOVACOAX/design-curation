@@ -26,8 +26,9 @@ async function withStore<T>(mode: IDBTransactionMode, work: (store: IDBObjectSto
       const tx = db.transaction(STORE, mode);
       const request = work(tx.objectStore(STORE));
       tx.oncomplete = () => resolve(request ? request.result : undefined);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+      // A failed request bubbles to the transaction; its own error is the useful one (tx.error is often null here).
+      tx.onerror = event => reject((event.target as IDBRequest | null)?.error ?? tx.error ?? new Error('IndexedDB request failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     });
   } finally {
     db.close();

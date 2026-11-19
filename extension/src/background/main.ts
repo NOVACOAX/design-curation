@@ -39,7 +39,10 @@ chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target
   if (m.type === 'ensure-offscreen') {
     ensureOffscreen().then(
       () => sendResponse({ ok: true }),
-      () => sendResponse({ ok: false }),
+      error => {
+        console.error('Could not create the offscreen document', error);
+        sendResponse({ ok: false });
+      },
     );
     return true;
   }

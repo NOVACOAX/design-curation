@@ -15,7 +15,7 @@ chrome.runtime.onMessage.addListener((message: OffscreenRequest | { target?: str
   if (message.target !== 'offscreen') return;
   const request = message as OffscreenRequest;
   if (request.type === 'upload') {
-    void handleUpload(request, { getMedia, deleteMedia, upload: uploadRef, progress: broadcastProgress }).then(sendResponse);
+    void handleUpload(request, { getMedia, deleteMedia, upload: uploadRef, progress: broadcastProgress }).then(sendResponse); // never rejects
     return true;
   }
 });
