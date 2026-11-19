@@ -76,6 +76,18 @@ describe('carried notes (a panel replaced by a snapshot or recording)', () => {
     expect(await takePanelInit(area, NONCE, 7)).toEqual(imageInit);
   });
 
+  test('notes kept more than 3 minutes ago are stale: ignored and thrown away', async () => {
+    const area = fakeArea();
+    await storeCarry(area, 7, carry, 0);
+    expect(await takeCarry(area, 7, 3 * 60_000 - 1)).toEqual(carry);
+    await storeCarry(area, 7, carry, 0);
+    expect(await takeCarry(area, 7, 3 * 60_000 + 1)).toBeNull();
+    expect(area.data.has('carry:7')).toBe(false);
+    // One kept without a time can't be dated, so it is stale too.
+    area.data.set('carry:7', carry);
+    expect(await takeCarry(area, 7, 1)).toBeNull();
+  });
+
   test('withCarry merges only into the kind the carry was for', () => {
     expect(withCarry(imageInit, null)).toBe(imageInit);
     expect(withCarry(imageInit, { ...carry, for: 'recording' })).toBe(imageInit);

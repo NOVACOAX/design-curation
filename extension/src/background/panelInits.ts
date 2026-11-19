@@ -21,9 +21,9 @@ const validNonce = (nonce: unknown): nonce is string => typeof nonce === 'string
  * Keeps `init` for the panel with this nonce. The tab's carried notes, if any, are used up here: merged in when this
  * panel is the replacement they were kept for, dropped otherwise.
  */
-export async function registerPanelInit(area: SessionArea, nonce: unknown, init: PanelInit, tabId: number): Promise<boolean> {
+export async function registerPanelInit(area: SessionArea, nonce: unknown, init: PanelInit, tabId: number, now = Date.now()): Promise<boolean> {
   if (!validNonce(nonce)) return false;
-  const merged = withCarry(init, await takeCarry(area, tabId));
+  const merged = withCarry(init, await takeCarry(area, tabId, now));
   await area.set({ [key(nonce)]: { init: merged, tabId } satisfies Entry });
   return true;
 }
@@ -42,17 +42,27 @@ export type Carry = PanelCarry & { for: 'image' | 'recording' };
 
 const carryKey = (tabId: number) => `carry:${tabId}`;
 
+/**
+ * How long carried notes stay good. The longest wait is a recording at its 2 minute cap; anything older is left
+ * over from a replacement that never finished, and must not land in an unrelated panel later.
+ */
+const CARRY_TTL_MS = 3 * 60_000;
+
+/** A carry as kept: with the time it was kept (`at`, ms). */
+type StoredCarry = Carry & { at?: number };
+
 /** Keeps a replaced panel's notes for the tab's next panel. One per tab; a newer one replaces it. */
-export async function storeCarry(area: SessionArea, tabId: number, carry: Carry): Promise<void> {
-  await area.set({ [carryKey(tabId)]: carry });
+export async function storeCarry(area: SessionArea, tabId: number, carry: Carry, now = Date.now()): Promise<void> {
+  await area.set({ [carryKey(tabId)]: { ...carry, at: now } satisfies StoredCarry });
 }
 
-/** The tab's carried notes, handed out once. */
-export async function takeCarry(area: SessionArea, tabId: number): Promise<Carry | null> {
-  const carry = (await area.get(carryKey(tabId)))[carryKey(tabId)] as Carry | undefined;
-  if (!carry) return null;
+/** The tab's carried notes, handed out once. Notes kept more than 3 minutes ago (or never dated) are thrown away. */
+export async function takeCarry(area: SessionArea, tabId: number, now = Date.now()): Promise<Carry | null> {
+  const stored = (await area.get(carryKey(tabId)))[carryKey(tabId)] as StoredCarry | undefined;
+  if (!stored) return null;
   await area.remove(carryKey(tabId));
-  return carry;
+  const { at, ...carry } = stored;
+  return typeof at === 'number' && now - at <= CARRY_TTL_MS ? carry : null;
 }
 
 /** The replacement ended without a panel (it failed or was cancelled): its notes go. */

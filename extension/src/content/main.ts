@@ -223,6 +223,7 @@ function listen(): void {
     } catch (error) {
       console.error('Design Curation could not open the save panel', error);
       session.end();
+      notify("Couldn't open the save panel. Try again.");
     }
   }
 

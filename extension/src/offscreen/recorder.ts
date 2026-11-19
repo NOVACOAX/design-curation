@@ -219,6 +219,8 @@ export async function captureTab(request: RecordRequest, onEnded: () => void): P
     const audio = new AudioContext();
     cleanups.push(() => void audio.close().catch(() => {}));
     if (stream.getAudioTracks().length > 0) audio.createMediaStreamSource(stream).connect(audio.destination);
+    // A context made without a user gesture can start suspended, and the user would hear nothing from the tab.
+    await audio.resume().catch(() => {});
 
     const frames = canvas.captureStream(FPS);
     cleanups.push(() => frames.getTracks().forEach(track => track.stop()));

@@ -9,6 +9,7 @@ Saves pages, links, images, videos, snapshots of an area and recordings of an ar
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and choose `extension/dist`.
 4. After a rebuild, click the reload arrow on the extension's card, then reload any tab you want to use it in.
+   - Reload open tabs before using the extension in them. A tab left open across an extension reload keeps the old content script, which can no longer talk to the extension, so actions in that tab fail or skip the panel until the tab is reloaded.
 
 ## Settings
 

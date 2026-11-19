@@ -216,6 +216,8 @@ describe('fileNameFor', () => {
   test('video extensions', () => {
     expect(fileNameFor('recording', 'ex.com', 'video/mp4', now)).toBe('recording-ex.com-20261119-143005.mp4');
     expect(fileNameFor('recording', 'ex.com', 'video/webm', now)).toBe('recording-ex.com-20261119-143005.webm');
+    // A right-clicked .mov: the server takes .mov, and would refuse .bin.
+    expect(fileNameFor('video', 'ex.com', 'video/quicktime', now)).toBe('video-ex.com-20261119-143005.mov');
   });
 
   test('mime parameters are ignored', () => {

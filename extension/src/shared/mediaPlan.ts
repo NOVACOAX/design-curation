@@ -52,6 +52,7 @@ export function planVideoSave(video: { currentSrc: string }, tabUrl: string, sit
 const EXTENSIONS: Record<string, string> = {
   'video/mp4': 'mp4',
   'video/webm': 'webm',
+  'video/quicktime': 'mov',
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/webp': 'webp',

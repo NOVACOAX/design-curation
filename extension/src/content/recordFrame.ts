@@ -2,6 +2,7 @@
 // and Stop. Nothing of it is ever inside the box, so none of it ends up in the clip. The page stays usable: only
 // the bar takes the mouse. Lives in a closed shadow root on a zero-size host, reset against page CSS.
 import type { Rect, Viewport } from '../shared/geometry.ts';
+import type { TrustCheck } from './selection.ts';
 
 /** The bar's fixed size, so it can be placed before it is drawn. */
 export const RECORD_BAR = { width: 132, height: 30 };
@@ -132,13 +133,14 @@ export type RecordFrame = {
 /**
  * Draws the frame around `rect` (CSS px, viewport-fixed) with the timer and Stop bar at `barAt` (from
  * `planRecording`). `onStop` is called once: with `stop` for the button (or the page removing the frame) and
- * `escape` for Esc anywhere.
+ * `escape` for Esc anywhere. An Esc a page script made up is ignored. `trusted` is injected only for tests.
  */
 export function showRecordFrame(
   rect: Rect,
   barAt: { x: number; y: number },
   onStop: (reason: 'stop' | 'escape') => void,
   doc: Document = document,
+  trusted: TrustCheck = event => event.isTrusted,
 ): RecordFrame {
   const view = doc.defaultView ?? window;
   const host = doc.createElement('design-curation-recording');
@@ -195,7 +197,7 @@ export function showRecordFrame(
   }, 1000);
 
   const onKey = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || !trusted(event)) return;
     event.preventDefault();
     event.stopPropagation();
     finish('escape');

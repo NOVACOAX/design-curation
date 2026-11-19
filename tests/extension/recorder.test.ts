@@ -262,9 +262,18 @@ describe('showRecordFrame', () => {
     expect(document.querySelector('design-curation-recording')).toBeNull();
   });
 
-  test('Esc anywhere stops, once', () => {
+  test('an Esc the page makes up (untrusted) is ignored', () => {
     const onStop = vi.fn();
     const frame = showRecordFrame(rect, barAt, onStop);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onStop).not.toHaveBeenCalled();
+    frame.close();
+  });
+
+  test('Esc anywhere stops, once', () => {
+    const onStop = vi.fn();
+    // jsdom's events are never trusted; this one stands in for the user's key.
+    const frame = showRecordFrame(rect, barAt, onStop, document, () => true);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -759,7 +768,7 @@ describe('stopping and finishing (worker)', () => {
 
   test('carried notes travel to save.html too', async () => {
     const deps = swDeps();
-    deps.area.data.set('carry:7', { note: 'that easing', category: 'videography', for: 'recording' });
+    deps.area.data.set('carry:7', { note: 'that easing', category: 'videography', for: 'recording', at: 1000 });
     await startTabRecording(tab, startMessage, deps);
     await tabClosed(7, deps);
     await recordingFinished(7, okResult, deps);

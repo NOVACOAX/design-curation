@@ -183,6 +183,6 @@ export async function recordingFinished(tabId: number, result: RecordingResult, 
     captureId: result.captureId,
     mime: result.mime,
   };
-  await area.set({ [saveInitKey(result.captureId)]: withCarry(init, await takeCarry(area, tabId)) });
+  await area.set({ [saveInitKey(result.captureId)]: withCarry(init, await takeCarry(area, tabId, deps.now())) });
   await deps.openSavePage(result.captureId);
 }

@@ -55,11 +55,16 @@ function between(a: { x: number; y: number }, b: { x: number; y: number }): Rect
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) };
 }
 
+/** Whether an event came from the user rather than a page script. Injected only so tests can stand in for the user. */
+export type TrustCheck = (event: Event) => boolean;
+const fromUser: TrustCheck = event => event.isTrusted;
+
 /**
  * Lets the user drag a box over the page. Resolves the box in CSS px relative to the viewport, clamped to it, or null
  * when he presses Esc (or the page removes the overlay). The overlay is gone from the DOM by the time it settles.
+ * Events a page script made up are ignored, so the page can neither pick the area nor cancel it.
  */
-export function selectArea(doc: Document): Promise<Rect | null> {
+export function selectArea(doc: Document, trusted: TrustCheck = fromUser): Promise<Rect | null> {
   const view = doc.defaultView ?? window;
   const host = doc.createElement('design-curation-selection');
   host.setAttribute('style', HOST_STYLE);
@@ -99,14 +104,14 @@ export function selectArea(doc: Document): Promise<Rect | null> {
     };
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || !trusted(event)) return;
       event.preventDefault();
       event.stopPropagation();
       finish(null);
     };
 
     const onDown = (event: PointerEvent) => {
-      if (event.button !== 0 || start) return;
+      if (event.button !== 0 || start || !trusted(event)) return;
       event.preventDefault();
       start = { x: event.clientX, y: event.clientY };
       pointerId = event.pointerId;
@@ -118,13 +123,13 @@ export function selectArea(doc: Document): Promise<Rect | null> {
     };
 
     const onMove = (event: PointerEvent) => {
-      if (!start || event.pointerId !== pointerId) return;
+      if (!start || event.pointerId !== pointerId || !trusted(event)) return;
       frame.classList.add('dragging');
       draw(viewportBox(between(start, { x: event.clientX, y: event.clientY })));
     };
 
     const onUp = (event: PointerEvent) => {
-      if (!start || event.pointerId !== pointerId) return;
+      if (!start || event.pointerId !== pointerId || !trusted(event)) return;
       const raw = between(start, { x: event.clientX, y: event.clientY });
       start = null;
       frame.classList.remove('dragging');
@@ -132,7 +137,8 @@ export function selectArea(doc: Document): Promise<Rect | null> {
       finish(viewportBox(raw));
     };
 
-    const onCancel = () => {
+    const onCancel = (event: PointerEvent) => {
+      if (!trusted(event)) return;
       start = null;
       frame.classList.remove('dragging');
     };

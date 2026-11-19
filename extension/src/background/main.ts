@@ -164,6 +164,10 @@ const logged = (work: Promise<unknown>) => void work.catch(error => console.erro
 /** Leftovers from saves that never finished. Failing to clear them must not break startup. */
 const sweep = () => void sweepMedia().catch(() => {});
 
+// Also every time the worker loads: Chrome on a Mac runs for weeks without a browser start, and the worker is
+// stopped and started again many times a day.
+sweep();
+
 chrome.runtime.onInstalled.addListener(async () => {
   sweep();
   chrome.contextMenus.removeAll(() => {
