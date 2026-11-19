@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { TabSession } from '../../extension/src/content/session.ts';
-import { bootPanel, panelController, resolveMedia } from '../../extension/src/panel/panel.ts';
+import { answerOrStall, bootPanel, hostTargetOrigin, panelController, resolveMedia, UPLOAD_STALL_MS } from '../../extension/src/panel/panel.ts';
 import type { BootEnv, PanelDeps } from '../../extension/src/panel/panel.ts';
 import type { SaveResult } from '../../extension/src/shared/api.ts';
 import { guessCategory } from '../../extension/src/shared/categories.ts';
@@ -338,6 +338,67 @@ describe('bootPanel', () => {
   });
 });
 
+describe('answerOrStall', () => {
+  const stalled = { kind: 'error', message: 'stalled', retryable: true } as const;
+
+  test('an answer wins', async () => {
+    vi.useFakeTimers();
+    const watch = answerOrStall(Promise.resolve('answer' as string), UPLOAD_STALL_MS, 'stalled');
+    expect(await watch.result).toBe('answer');
+  });
+
+  test('no answer and no progress for the stall period gives up with the stalled value', async () => {
+    vi.useFakeTimers();
+    let settled: unknown;
+    const watch = answerOrStall(new Promise<typeof stalled>(() => {}), UPLOAD_STALL_MS, stalled);
+    void watch.result.then(r => (settled = r));
+    await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS - 1);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(stalled);
+  });
+
+  test('progress keeps a slow upload alive', async () => {
+    vi.useFakeTimers();
+    let settled: unknown;
+    const watch = answerOrStall(new Promise<typeof stalled>(() => {}), UPLOAD_STALL_MS, stalled);
+    void watch.result.then(r => (settled = r));
+    await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS - 1000);
+    watch.activity();
+    await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS - 1000);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(settled).toBe(stalled);
+  });
+
+  test('a stalled upload leaves the panel closable with the notes kept and Retry', async () => {
+    vi.useFakeTimers();
+    const deps = setup(pageInit, undefined, {
+      upload: () => answerOrStall(new Promise<SaveResult>(() => {}), UPLOAD_STALL_MS, { kind: 'error', message: 'The uploader stopped answering. Try again.', retryable: true } as SaveResult).result,
+    });
+    notes().value = 'still here';
+    key(notes(), 'Enter');
+    await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS);
+    expect(text()).toContain('The uploader stopped answering.');
+    expect(notes().value).toBe('still here');
+    expect(button('Retry')).toBeDefined();
+    key(notes(), 'Escape');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.post).toHaveBeenCalledWith({ type: 'close' });
+  });
+});
+
+describe('hostTargetOrigin', () => {
+  test("posts to the tab's origin, or '*' when the page's origin is opaque", () => {
+    expect(hostTargetOrigin('https://example.com/a?b', 'https://example.com')).toBe('https://example.com');
+    expect(hostTargetOrigin('https://example.com/a', undefined)).toBe('https://example.com');
+    // A CSP-sandboxed page has an opaque origin even though its URL is https.
+    expect(hostTargetOrigin('https://example.com/sandboxed', 'null')).toBe('*');
+    expect(hostTargetOrigin('data:text/html,hi', undefined)).toBe('*');
+    expect(hostTargetOrigin('not a url', undefined)).toBe('*');
+  });
+});
+
 describe('resolveMedia', () => {
   const png = new Blob(['p'], { type: 'image/png' });
   const svg = new Blob(['<svg/>'], { type: 'image/svg+xml' });
@@ -401,5 +462,33 @@ describe('TabSession', () => {
     expect(session.begin('recording')).toBe(false);
     expect(refocusRecording).toHaveBeenCalledTimes(2);
     expect(refocusPanel).toHaveBeenCalledTimes(2);
+  });
+
+  test('a second trigger while the panel is still opening is refused, even though no panel is on screen yet', () => {
+    const session = new TabSession();
+    let onScreen = false;
+    expect(session.begin('panel', vi.fn())).toBe(true);
+    // The first open is waiting on the worker: nothing is shown and nothing is marked shown.
+    expect(session.begin('panel')).toBe(false);
+    expect(session.begin('selecting')).toBe(false);
+    expect(session.state).toBe('panel');
+
+    onScreen = true;
+    session.shown(() => onScreen);
+    expect(session.begin('panel')).toBe(false);
+
+    // The page removed the shown panel behind our back: the next trigger gets the tab.
+    onScreen = false;
+    expect(session.begin('panel')).toBe(true);
+    expect(session.state).toBe('panel');
+  });
+
+  test('shown after the UI already closed changes nothing', () => {
+    const session = new TabSession();
+    session.begin('panel');
+    session.end();
+    session.shown(() => false);
+    expect(session.begin('recording')).toBe(true);
+    expect(session.begin('panel')).toBe(false);
   });
 });

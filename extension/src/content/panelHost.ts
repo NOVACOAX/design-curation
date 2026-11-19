@@ -45,6 +45,8 @@ type OpenPanel = {
   listener: (event: MessageEvent) => void;
 };
 let current: OpenPanel | null = null;
+/** Counts opens, so an open overtaken by a later one while it waited on the worker never shows. */
+let opens = 0;
 
 /**
  * Opens the save panel. The init goes to the service worker under a fresh nonce, which also goes in the iframe's
@@ -55,11 +57,14 @@ let current: OpenPanel | null = null;
  */
 export async function openPanel(init: PanelInit, media?: Blob | Promise<Blob | null>, onMessage?: (message: PanelToHost) => void): Promise<void> {
   closePanel();
+  const ticket = ++opens;
   const extensionOrigin = new URL(chrome.runtime.getURL('')).origin;
   const nonce = crypto.randomUUID();
   const register: ContentToBg = { type: 'panel-register', nonce, init };
   const reply = (await chrome.runtime.sendMessage(register)) as { ok?: boolean } | undefined;
   if (!reply?.ok) throw new Error('The extension did not accept the save panel.');
+  // A later open took over while this one waited: leave the screen to it (its caller owns the session).
+  if (ticket !== opens) return;
 
   const host = document.createElement('design-curation-panel');
   host.setAttribute('style', HOST_STYLE);

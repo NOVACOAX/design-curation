@@ -309,6 +309,28 @@ async function toPng(blob: Blob): Promise<Blob | null> {
 
 const uploadError = (message: string): SaveResult => ({ kind: 'error', message, retryable: true });
 
+/** How long an upload may go with neither progress nor an answer before the panel gives up waiting. */
+export const UPLOAD_STALL_MS = 60_000;
+
+/**
+ * Settles with `answer`, or with `stalled` once `stallMs` pass with neither an answer nor a call to `activity()`.
+ * Rejects if `answer` does.
+ */
+export function answerOrStall<T>(answer: Promise<T>, stallMs: number, stalled: T): { result: Promise<T>; activity: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finish: (value: T) => void = () => {};
+  const result = new Promise<T>((resolve, reject) => {
+    finish = resolve;
+    answer.then(resolve, reject);
+  }).finally(() => clearTimeout(timer));
+  const activity = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => finish(stalled), stallMs);
+  };
+  activity();
+  return { result, activity };
+}
+
 /** Ruling R9: the panel reads the settings itself and hands the upload to the offscreen document. */
 async function uploadViaOffscreen(save: PanelSave, onProgress: (fraction: number) => void): Promise<SaveResult> {
   const settings = await getSettings();
@@ -317,13 +339,22 @@ async function uploadViaOffscreen(save: PanelSave, onProgress: (fraction: number
   if (!ready?.ok) return uploadError("Couldn't start the uploader. Try again.");
 
   const { captureId, ...payload } = save;
+  const request: OffscreenRequest = { target: 'offscreen', type: 'upload', settings, payload, ...(captureId ? { captureId } : {}) };
+  // A dead offscreen document must not leave the panel stuck: the busy panel can't be closed until this settles.
+  const watch = answerOrStall<SaveResult | undefined>(
+    chrome.runtime.sendMessage(request) as Promise<SaveResult | undefined>,
+    UPLOAD_STALL_MS,
+    uploadError('The uploader stopped answering. Try again.'),
+  );
   const onMessage = (message: UploadProgress | { type?: string }) => {
-    if (message.type === 'upload-progress' && 'captureId' in message && message.captureId === captureId) onProgress(message.fraction);
+    if (message.type === 'upload-progress' && 'captureId' in message && message.captureId === captureId) {
+      watch.activity();
+      onProgress(message.fraction);
+    }
   };
   chrome.runtime.onMessage.addListener(onMessage);
   try {
-    const request: OffscreenRequest = { target: 'offscreen', type: 'upload', settings, payload, ...(captureId ? { captureId } : {}) };
-    const result = (await chrome.runtime.sendMessage(request)) as SaveResult | undefined;
+    const result = await watch.result;
     return result ?? uploadError('The uploader stopped before answering. Try again.');
   } catch (error) {
     return uploadError(`The upload failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -354,9 +385,25 @@ export type BootEnv = {
   nonce: string;
   /** Claims the init the content script registered with the service worker. Null when there is none. */
   requestInit: (nonce: string) => Promise<PanelInit | null>;
+  /** The embedding page's origin as the browser reports it (`location.ancestorOrigins[0]`); 'null' when opaque. */
+  parentOrigin?: string;
   /** The controller's dependencies, built only once the init is verified (they can fetch and store). */
   deps: (init: PanelInit, channel: HostChannel) => PanelDeps | Promise<PanelDeps>;
 };
+
+/**
+ * Where the panel's lifecycle messages go: the tab's origin, or '*' when the page's origin is opaque (a CSP-sandboxed
+ * page), where no named origin would ever match. They carry no nonce, token or settings, so '*' leaks nothing.
+ */
+export function hostTargetOrigin(tabUrl: string, parentOrigin: string | undefined): string {
+  if (parentOrigin === 'null') return '*';
+  try {
+    const origin = new URL(tabUrl).origin;
+    return origin === 'null' ? '*' : origin;
+  } catch {
+    return '*';
+  }
+}
 
 /**
  * Mounts the panel, trusting nothing the page could send (ruling R10). The init comes from the service worker
@@ -383,13 +430,7 @@ export async function bootPanel(env: BootEnv): Promise<HostChannel | null> {
     return null;
   }
 
-  let origin = '*';
-  try {
-    const tabOrigin = new URL(init.tabUrl).origin;
-    if (tabOrigin !== 'null') origin = tabOrigin;
-  } catch {
-    // Keep '*': these messages carry nothing secret.
-  }
+  const origin = hostTargetOrigin(init.tabUrl, env.parentOrigin);
   // Only lifecycle messages go to the host, never settings or the nonce: the page sees them too.
   const channel: HostChannel = { post: message => win.parent.postMessage(message, origin), hostMedia };
   panelController(doc, init, await env.deps(init, channel));
@@ -448,6 +489,7 @@ async function boot(): Promise<void> {
     win: window,
     doc: document,
     nonce: location.hash.slice(1),
+    parentOrigin: location.ancestorOrigins?.item(0) ?? undefined,
     requestInit: async nonce => {
       const message: PageToBg = { type: 'panel-init', nonce };
       const reply = (await chrome.runtime.sendMessage(message)) as { init?: PanelInit | null } | undefined;

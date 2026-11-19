@@ -63,8 +63,6 @@ function listen(): void {
 
   async function start(message: Start): Promise<void> {
     const { kind } = message;
-    // A panel the page removed behind our back no longer holds the tab.
-    if (session.state === 'panel' && !isPanelOpen()) session.end();
     if (kind === 'snapshot' || kind === 'recording') {
       // Tasks 7 and 8 add the area selection here. Until then only the guard runs, so nothing stacks.
       if (session.begin('selecting')) session.end();
@@ -81,6 +79,8 @@ function listen(): void {
       else if (kind === 'link') await showPanel({ ...pageInit('link'), url: message.linkUrl });
       else if (kind === 'image') await saveImage(message.srcUrl);
       else await saveVideo(message.srcUrl);
+      // Only now is there a panel to check on: a panel the page later removes behind our back frees the tab.
+      session.shown(isPanelOpen);
     } catch (error) {
       console.error('Design Curation could not open the save panel', error);
       session.end();
