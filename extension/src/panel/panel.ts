@@ -9,7 +9,7 @@ import type { SaveFields, SaveResult } from '../shared/api.ts';
 import { getCategoryMemory, guessCategory, rememberCategory } from '../shared/categories.ts';
 import type { CategoryMemory, SaveKind } from '../shared/categories.ts';
 import { fileNameFor } from '../shared/mediaPlan.ts';
-import { deleteMedia, putMedia } from '../shared/mediaStore.ts';
+import { deleteMedia, getMedia, putMedia } from '../shared/mediaStore.ts';
 import type { HostToPanel, OffscreenRequest, PageToBg, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
 import { getSettings } from '../shared/settings.ts';
 import { rememberVideoSitePref } from '../shared/videoPref.ts';
@@ -30,6 +30,8 @@ export type PanelDeps = {
   /** Keeps media in the store and returns its capture ID. */
   store?: (blob: Blob) => Promise<string>;
   discard?: (captureId: string) => Promise<void>;
+  /** The media already in the store under `init.captureId` (a snapshot or recording), for the preview. */
+  loadCapture?: (captureId: string) => Promise<Blob | null>;
   /** On a site the server knows, how a video was saved (link or file), remembered for next time. */
   rememberVideoChoice?: (choice: 'link' | 'file') => unknown;
 };
@@ -131,8 +133,13 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
   };
   const sendsLink = () => kind === 'page' || kind === 'link' || videoMode === 'choose' || (videoMode === 'link-or-file' && videoPick === 'link');
 
-  /** Task 7 replaces this with a snapshot of the image element's on-screen box. */
+  /** An image that is on screen is snapshotted instead: the host closes this panel and opens one for the shot. */
   const onImageUnavailable = () => {
+    if (init.canSnapshot) {
+      closing = true;
+      deps.post({ type: 'snapshot-element' });
+      return;
+    }
     media = 'unavailable';
     setStatus("Couldn't get this image.", 'error');
     refresh();
@@ -258,6 +265,20 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
       void close();
     }
   });
+
+  // --- the preview of a capture already in the store. Save doesn't wait for it; a capture that's gone can't be saved.
+  async function showStoredCapture(id: string, load: (id: string) => Promise<Blob | null>): Promise<void> {
+    const blob = await load(id).catch(() => null);
+    if (closing || saved) return;
+    if (blob) {
+      view.preview.replaceChildren(mediaPreview(doc, blob));
+    } else if (!busy) {
+      media = 'unavailable';
+      setStatus('The capture is no longer available. Close this and take it again.', 'error');
+      refresh();
+    }
+  }
+  if (init.captureId && deps.loadCapture) void showStoredCapture(init.captureId, deps.loadCapture);
 
   if (media === 'pending') {
     setStatus(kind === 'image' ? 'Getting the image…' : 'Getting the video…');
@@ -479,6 +500,7 @@ async function realDeps(init: PanelInit, channel: HostChannel): Promise<PanelDep
       return id;
     },
     discard: deleteMedia,
+    loadCapture: async id => (await getMedia(id))?.blob ?? null,
     rememberVideoChoice: choice => rememberVideoSitePref(host, choice),
   };
 }

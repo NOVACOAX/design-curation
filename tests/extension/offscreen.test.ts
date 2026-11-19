@@ -24,7 +24,9 @@ function setup(result: SaveResult, stored: StoredMedia | null = media) {
   return { deps, upload };
 }
 
-const request = (extra: Partial<OffscreenRequest> = {}): OffscreenRequest => ({
+type UploadRequest = Extract<OffscreenRequest, { type: 'upload' }>;
+
+const request = (extra: Partial<UploadRequest> = {}): UploadRequest => ({
   target: 'offscreen',
   type: 'upload',
   settings,

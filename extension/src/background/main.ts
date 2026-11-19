@@ -3,11 +3,13 @@
 import type { SaveResult } from '../shared/api.ts';
 import { getCategoryMemory, guessCategory } from '../shared/categories.ts';
 import type { SaveKind } from '../shared/categories.ts';
-import type { BgToContent, ContentToBg, OffscreenRequest, PageToBg } from '../shared/messages.ts';
+import type { Rect } from '../shared/geometry.ts';
+import type { BgToContent, ContentToBg, OffscreenRequest, PageToBg, SnapshotReply } from '../shared/messages.ts';
 import { sweepMedia } from '../shared/mediaStore.ts';
 import { getSettings } from '../shared/settings.ts';
 import type { Settings } from '../shared/settings.ts';
 import { registerPanelInit, takePanelInit } from './panelInits.ts';
+import { snapshotTab } from './snapshot.ts';
 
 const OFFSCREEN_PATH = 'offscreen.html';
 let creating: Promise<void> | null = null;
@@ -106,6 +108,32 @@ function notify(message: string): void {
   });
 }
 
+function hostnameOf(url: string | undefined): string {
+  try {
+    return url ? new URL(url).hostname : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Captures the visible part of `tab`, which asked for it, and has the offscreen document crop and store it. */
+function snapshot(tab: chrome.tabs.Tab, rect: Rect, dpr: number): Promise<SnapshotReply> {
+  return snapshotTab(
+    { rect, dpr, host: hostnameOf(tab.url) },
+    {
+      capture: async () => {
+        // captureVisibleTab takes whatever tab is in front of the window; make sure that's still the one that asked.
+        const [front] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+        if (front?.id !== tab.id) throw new Error('the tab is no longer in front.');
+        return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+      },
+      ensureOffscreen,
+      crop: request => chrome.runtime.sendMessage(request) as Promise<SnapshotReply | undefined>,
+      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    },
+  );
+}
+
 /** Leftovers from saves that never finished. Failing to clear them must not break startup. */
 const sweep = () => void sweepMedia().catch(() => {});
 
@@ -146,6 +174,16 @@ chrome.runtime.onMessage.addListener((message: ContentToBg | PageToBg | { target
       },
     );
     return true;
+  }
+  if (m.type === 'snapshot') {
+    // Only a content script in a tab asks for snapshots, and only of its own tab.
+    if (!sender.tab || sender.tab.id === undefined) return;
+    void snapshot(sender.tab, m.rect, m.dpr).then(sendResponse); // never rejects
+    return true;
+  }
+  if (m.type === 'notify') {
+    if (sender.tab) notify(m.message);
+    return;
   }
   if (m.type === 'panel-init') {
     takePanelInit(chrome.storage.session, m.nonce, sender.tab?.id).then(

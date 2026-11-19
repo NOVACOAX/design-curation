@@ -195,6 +195,59 @@ describe('panelController', () => {
     expect(deps.upload).not.toHaveBeenCalled();
   });
 
+  test("an image that can't be fetched but is on screen asks the host to snapshot it instead", async () => {
+    const imageInit: PanelInit = { kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A page', fetchUrl: 'https://cdn.example.com/x.png', canSnapshot: true };
+    const deps = setup(imageInit, undefined, { media: async () => null });
+    await flush();
+    expect(deps.post).toHaveBeenCalledWith({ type: 'snapshot-element' });
+    expect(text()).not.toContain("Couldn't get this image.");
+    expect(deps.upload).not.toHaveBeenCalled();
+    // The host is closing it: Esc afterwards doesn't post a second close.
+    key(notes(), 'Escape');
+    await flush();
+    expect(deps.post).toHaveBeenCalledTimes(1);
+  });
+
+  test('a stored snapshot shows its preview and saves the capture with the page title and URL', async () => {
+    const shot = new Blob(['png'], { type: 'image/png' });
+    const snapInit: PanelInit = { kind: 'snapshot', tabUrl: 'https://example.com/a', pageTitle: 'A page', captureId: 'snap-1', mime: 'image/png' };
+    const loadCapture = vi.fn(async () => shot);
+    const deps = setup(snapInit, { kind: 'saved', id: 11 }, { loadCapture });
+    await flush();
+    expect(loadCapture).toHaveBeenCalledWith('snap-1');
+    expect(document.querySelector('.preview img.media')).not.toBeNull();
+    expect(pickedChip().dataset.category).toBe('web');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ category: 'web', captureId: 'snap-1', title: 'A page', pageUrl: 'https://example.com/a' });
+    expect(deps.upload.mock.calls[0]![0]).not.toHaveProperty('url');
+
+    // Closing without saving throws the capture away.
+    document.body.innerHTML = '';
+    const closed = setup(snapInit, undefined, { loadCapture });
+    key(notes(), 'Escape');
+    await flush();
+    expect(closed.discard).toHaveBeenCalledWith('snap-1');
+  });
+
+  test('a recording capture previews as a looping clip', async () => {
+    const clip = new Blob(['webm'], { type: 'video/webm' });
+    setup({ kind: 'recording', tabUrl: 'https://example.com/a', pageTitle: 'A', captureId: 'rec-1', mime: 'video/webm' }, undefined, { loadCapture: async () => clip });
+    await flush();
+    const video = document.querySelector<HTMLVideoElement>('.preview video.media');
+    expect(video?.loop).toBe(true);
+    expect(video?.muted).toBe(true);
+  });
+
+  test('a capture that is no longer stored shows an error and cannot be saved', async () => {
+    const deps = setup({ kind: 'snapshot', tabUrl: 'https://example.com/a', pageTitle: 'A', captureId: 'gone' }, undefined, { loadCapture: async () => null });
+    await flush();
+    expect(text()).toContain('no longer available');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
   test('Esc closes without saving and throws away stored media', async () => {
     const deps = setup(pageInit);
     notes().value = 'never mind';

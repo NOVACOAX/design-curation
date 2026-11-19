@@ -103,6 +103,7 @@ export async function openPanel(init: PanelInit, media?: Blob | Promise<Blob | n
       }
       case 'close':
       case 'record-element':
+      case 'snapshot-element':
         closePanel();
         break;
       case 'saved':
