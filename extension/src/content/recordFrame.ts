@@ -7,17 +7,24 @@ import type { Rect, Viewport } from '../shared/geometry.ts';
 export const RECORD_BAR = { width: 132, height: 30 };
 /** Space between the box and the bar; the frame takes the first 3 px of it. */
 const GAP = 8;
+/** The closest the bar may come to the box when there's no room for the full gap. */
+const TIGHT = 2;
 /** How far outside the box the frame sits, and how thick it is. */
 const OUTSET = 3;
 const LINE = 2;
+/** The bar stays this far clear of the box on every side, so rounding the crop's edges can never pull it in. */
+const CLEAR = 1;
+/** The smallest box worth recording once it has been shrunk to make room for the bar (CSS px each way). */
+const MIN_SIDE = 2;
 
 const intersects = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const grow = (r: Rect, by: number): Rect => ({ x: r.x - by, y: r.y - by, width: r.width + 2 * by, height: r.height + 2 * by });
 
 /**
  * Where the bar goes (viewport px): below the box, else above it, else beside it or in a corner of the viewport,
- * always clear of the box. Only a box filling (nearly) the whole viewport leaves nowhere, and then it goes top left.
+ * always at least 1 px clear of the box. A box filling (nearly) the whole viewport leaves nowhere: null.
  */
-export function placeRecordBar(rect: Rect, bar: { width: number; height: number }, viewport: Viewport): { x: number; y: number } {
+export function placeRecordBar(rect: Rect, bar: { width: number; height: number }, viewport: Viewport): { x: number; y: number } | null {
   const maxX = Math.max(viewport.width - bar.width, 0);
   const maxY = Math.max(viewport.height - bar.height, 0);
   const alignedX = Math.min(Math.max(rect.x - OUTSET, 0), maxX);
@@ -25,9 +32,9 @@ export function placeRecordBar(rect: Rect, bar: { width: number; height: number 
   const candidates = [
     { x: alignedX, y: bottom + GAP },
     { x: alignedX, y: rect.y - GAP - bar.height },
-    // Tight against the box: over the frame line, but still out of the clip.
-    { x: alignedX, y: bottom },
-    { x: alignedX, y: rect.y - bar.height },
+    // Close to the box: over the frame line, but still clear of the clip.
+    { x: alignedX, y: bottom + TIGHT },
+    { x: alignedX, y: rect.y - TIGHT - bar.height },
     { x: rect.x + rect.width + GAP, y: Math.min(Math.max(bottom - bar.height, 0), maxY) },
     { x: rect.x - GAP - bar.width, y: Math.min(Math.max(bottom - bar.height, 0), maxY) },
     { x: maxX - GAP, y: maxY - GAP },
@@ -35,9 +42,34 @@ export function placeRecordBar(rect: Rect, bar: { width: number; height: number 
     { x: GAP, y: maxY - GAP },
     { x: GAP, y: GAP },
   ];
+  const clear = grow(rect, CLEAR);
   const fits = (at: { x: number; y: number }) =>
-    at.x >= 0 && at.y >= 0 && at.x <= maxX && at.y <= maxY && !intersects({ ...at, ...bar }, rect);
-  return candidates.find(fits) ?? { x: GAP, y: GAP };
+    at.x >= 0 && at.y >= 0 && at.x <= maxX && at.y <= maxY && !intersects({ ...at, ...bar }, clear);
+  return candidates.find(fits) ?? null;
+}
+
+/** What gets recorded and where the bar goes, both settled before the recording starts. */
+export type RecordingPlan = { rect: Rect; bar: { x: number; y: number } };
+
+/**
+ * The box to record and the bar's place. A box with no room for the bar anywhere loses a strip the bar's height
+ * (plus a small gap) off its bottom, or else its top, and the bar sits in that strip: the frame and the crop then
+ * both use the smaller box, so the bar is never in the clip. Null when what's left would be too small to record.
+ */
+export function planRecording(rect: Rect, bar: { width: number; height: number }, viewport: Viewport): RecordingPlan | null {
+  const at = placeRecordBar(rect, bar, viewport);
+  if (at) return { rect, bar: at };
+  const trim = bar.height + 2 * TIGHT;
+  const height = rect.height - trim;
+  if (rect.width < MIN_SIDE || height < MIN_SIDE) return null;
+  for (const shrunk of [
+    { ...rect, height }, // off the bottom
+    { ...rect, y: rect.y + trim, height }, // off the top
+  ]) {
+    const placed = placeRecordBar(shrunk, bar, viewport);
+    if (placed) return { rect: shrunk, bar: placed };
+  }
+  return null;
 }
 
 // Inline !important beats any page stylesheet, including `* { all: unset !important }`. The host has no size, so it
@@ -98,10 +130,16 @@ export type RecordFrame = {
 };
 
 /**
- * Draws the frame around `rect` (CSS px, viewport-fixed) with the timer and Stop bar. `onStop` is called once:
- * with `stop` for the button (or the page removing the frame) and `escape` for Esc anywhere.
+ * Draws the frame around `rect` (CSS px, viewport-fixed) with the timer and Stop bar at `barAt` (from
+ * `planRecording`). `onStop` is called once: with `stop` for the button (or the page removing the frame) and
+ * `escape` for Esc anywhere.
  */
-export function showRecordFrame(rect: Rect, onStop: (reason: 'stop' | 'escape') => void, doc: Document = document): RecordFrame {
+export function showRecordFrame(
+  rect: Rect,
+  barAt: { x: number; y: number },
+  onStop: (reason: 'stop' | 'escape') => void,
+  doc: Document = document,
+): RecordFrame {
   const view = doc.defaultView ?? window;
   const host = doc.createElement('design-curation-recording');
   host.setAttribute('style', HOST_STYLE);
@@ -129,7 +167,7 @@ export function showRecordFrame(rect: Rect, onStop: (reason: 'stop' | 'escape') 
   bar.className = 'bar';
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'Design Curation recording');
-  place(bar, { ...placeRecordBar(rect, RECORD_BAR, { width: view.innerWidth, height: view.innerHeight }), ...RECORD_BAR });
+  place(bar, { ...barAt, ...RECORD_BAR });
   const dot = doc.createElement('span');
   dot.className = 'dot';
   const time = doc.createElement('span');

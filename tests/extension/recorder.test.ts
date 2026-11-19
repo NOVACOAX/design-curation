@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { recordingFinished, startTabRecording, stopTabRecording, tabNavigated, tabClosed } from '../../extension/src/background/recording.ts';
 import type { RecordingDeps } from '../../extension/src/background/recording.ts';
 import type { SessionArea } from '../../extension/src/background/panelInits.ts';
-import { placeRecordBar, RECORD_BAR, showRecordFrame } from '../../extension/src/content/recordFrame.ts';
+import { placeRecordBar, planRecording, RECORD_BAR, showRecordFrame } from '../../extension/src/content/recordFrame.ts';
 import { beginRecording } from '../../extension/src/content/recording.ts';
 import type { RecordingIo } from '../../extension/src/content/recording.ts';
 import {
@@ -98,11 +98,13 @@ describe('captureCrop', () => {
 const intersects = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 const viewport = { width: 1000, height: 700 };
 const bar = { width: RECORD_BAR.width, height: RECORD_BAR.height };
+/** The box with 1 px more on every side: the bar must stay clear of this, so edge rounding can't pull it in. */
+const grow = (r: Rect): Rect => ({ x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 });
 
 describe('placeRecordBar', () => {
   test('sits just below the box when there is room', () => {
     const rect = { x: 100, y: 100, width: 300, height: 200 };
-    const at = placeRecordBar(rect, bar, viewport);
+    const at = placeRecordBar(rect, bar, viewport)!;
     expect(at.y).toBeGreaterThanOrEqual(rect.y + rect.height + 3);
     expect(at.y + bar.height).toBeLessThanOrEqual(viewport.height);
     expect(intersects({ ...at, ...bar }, rect)).toBe(false);
@@ -110,7 +112,7 @@ describe('placeRecordBar', () => {
 
   test('goes above the box when there is not room below', () => {
     const rect = { x: 100, y: 300, width: 300, height: 390 };
-    const at = placeRecordBar(rect, bar, viewport);
+    const at = placeRecordBar(rect, bar, viewport)!;
     expect(at.y + bar.height).toBeLessThanOrEqual(rect.y - 3);
     expect(at.y).toBeGreaterThanOrEqual(0);
     expect(intersects({ ...at, ...bar }, rect)).toBe(false);
@@ -118,16 +120,31 @@ describe('placeRecordBar', () => {
 
   test('stays inside the viewport sideways', () => {
     const rect = { x: 950, y: 100, width: 50, height: 50 };
-    const at = placeRecordBar(rect, bar, viewport);
+    const at = placeRecordBar(rect, bar, viewport)!;
     expect(at.x + bar.width).toBeLessThanOrEqual(viewport.width);
     expect(at.x).toBeGreaterThanOrEqual(0);
   });
 
   test('a box the full height of the page puts the bar in a corner, still clear of the box', () => {
     const left = { x: 0, y: 0, width: 600, height: 700 };
-    expect(intersects({ ...placeRecordBar(left, bar, viewport), ...bar }, left)).toBe(false);
+    expect(intersects({ ...placeRecordBar(left, bar, viewport)!, ...bar }, grow(left))).toBe(false);
     const right = { x: 400, y: 0, width: 600, height: 700 };
-    expect(intersects({ ...placeRecordBar(right, bar, viewport), ...bar }, right)).toBe(false);
+    expect(intersects({ ...placeRecordBar(right, bar, viewport)!, ...bar }, grow(right))).toBe(false);
+  });
+
+  test('never sits flush against the box: at least 1 px clear on every side', () => {
+    // Exactly the bar's height free above and below: a bar touching the box edge would put a sub-pixel row of it
+    // in the crop, so it goes beside the box instead.
+    const rect = { x: 100, y: bar.height, width: 300, height: 700 - 2 * bar.height };
+    const at = placeRecordBar(rect, bar, viewport);
+    expect(at).not.toBeNull();
+    expect(intersects({ ...at!, ...bar }, grow(rect)), JSON.stringify(at)).toBe(false);
+  });
+
+  test('a box filling the viewport leaves nowhere: no place, never a fallback inside the box', () => {
+    const big = { width: 1440, height: 800 };
+    expect(placeRecordBar({ x: 0, y: 0, width: 1440, height: 800 }, bar, big)).toBeNull();
+    expect(placeRecordBar({ x: 40, y: 20, width: 1360, height: 770 }, bar, big)).toBeNull();
   });
 
   test('never intersects the box wherever it is', () => {
@@ -135,9 +152,50 @@ describe('placeRecordBar', () => {
       for (let y = 0; y < 700; y += 61) {
         const rect = { x, y, width: Math.min(260, 1000 - x), height: Math.min(150, 700 - y) };
         const at = placeRecordBar(rect, bar, viewport);
-        expect(intersects({ ...at, ...bar }, rect), JSON.stringify({ rect, at })).toBe(false);
+        expect(at, JSON.stringify(rect)).not.toBeNull();
+        expect(intersects({ ...at!, ...bar }, grow(rect)), JSON.stringify({ rect, at })).toBe(false);
       }
     }
+  });
+});
+
+describe('planRecording', () => {
+  const big = { width: 1440, height: 800 };
+  const inside = (inner: Rect, outer: Rect) =>
+    inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+
+  test('a box with room for the bar is recorded as it is', () => {
+    const rect = { x: 100, y: 100, width: 300, height: 200 };
+    expect(planRecording(rect, bar, viewport)).toEqual({ rect, bar: placeRecordBar(rect, bar, viewport) });
+    const tall = { x: 0, y: 0, width: 600, height: 800 };
+    expect(planRecording(tall, bar, big)?.rect).toEqual(tall);
+  });
+
+  test('a box with no room anywhere is shrunk so the bar sits outside it, and the bar is clear of the shrunk box', () => {
+    for (const rect of [
+      { x: 0, y: 0, width: 1440, height: 800 },
+      { x: 40, y: 20, width: 1360, height: 770 },
+      { x: 0, y: 0, width: 600, height: 800 },
+      { x: 0.4, y: 0.6, width: 1439.6, height: 799.4 },
+    ]) {
+      const plan = planRecording(rect, bar, big);
+      expect(plan, JSON.stringify(rect)).not.toBeNull();
+      expect(inside(plan!.rect, rect), JSON.stringify(plan)).toBe(true);
+      expect(intersects({ ...plan!.bar, ...bar }, grow(plan!.rect)), JSON.stringify(plan)).toBe(false);
+      expect(plan!.bar.x).toBeGreaterThanOrEqual(0);
+      expect(plan!.bar.y).toBeGreaterThanOrEqual(0);
+      expect(plan!.bar.x + bar.width).toBeLessThanOrEqual(big.width);
+      expect(plan!.bar.y + bar.height).toBeLessThanOrEqual(big.height);
+    }
+    // Only the height goes, and only by the bar and a small gap.
+    const full = planRecording({ x: 0, y: 0, width: 1440, height: 800 }, bar, big)!;
+    expect(full.rect.width).toBe(1440);
+    expect(full.rect.height).toBeLessThan(800 - bar.height);
+    expect(full.rect.height).toBeGreaterThanOrEqual(800 - bar.height - 8);
+  });
+
+  test('a box too small to keep once the bar is made room for is refused', () => {
+    expect(planRecording({ x: 0, y: 0, width: 1440, height: 33 }, bar, { width: 1440, height: 33 })).toBeNull();
   });
 });
 
@@ -168,9 +226,10 @@ describe('showRecordFrame', () => {
   }
 
   const rect = { x: 200, y: 150, width: 400, height: 250 };
+  const barAt = { x: 197, y: 408 };
 
   test('nothing it adds touches the recorded box', () => {
-    const frame = showRecordFrame(rect, () => {});
+    const frame = showRecordFrame(rect, barAt, () => {});
     const host = document.querySelector('design-curation-recording')!;
     expect(host).not.toBeNull();
     expect(roots).toHaveLength(1);
@@ -185,12 +244,14 @@ describe('showRecordFrame', () => {
     expect(edges).toHaveLength(4);
     expect(Math.min(...edges.map(e => e.x))).toBe(rect.x - 3);
     expect(Math.max(...edges.map(e => e.x + e.width))).toBe(rect.x + rect.width + 3);
+    // The bar goes where it was placed before the recording started.
+    expect(box(roots[0]!.querySelector('.bar')!)).toEqual({ ...barAt, ...RECORD_BAR });
     frame.close();
   });
 
   test('Stop calls onStop once, and close() removes everything', () => {
     const onStop = vi.fn();
-    const frame = showRecordFrame(rect, onStop);
+    const frame = showRecordFrame(rect, barAt, onStop);
     const stop = roots[0]!.querySelector('button')!;
     expect(stop.textContent).toMatch(/stop/i);
     stop.click();
@@ -203,7 +264,7 @@ describe('showRecordFrame', () => {
 
   test('Esc anywhere stops, once', () => {
     const onStop = vi.fn();
-    const frame = showRecordFrame(rect, onStop);
+    const frame = showRecordFrame(rect, barAt, onStop);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -217,7 +278,7 @@ describe('showRecordFrame', () => {
   test('the timer counts up in m:ss', () => {
     vi.useFakeTimers();
     try {
-      const frame = showRecordFrame(rect, () => {});
+      const frame = showRecordFrame(rect, barAt, () => {});
       const timer = roots[0]!.querySelector('.time')!;
       expect(timer.textContent).toBe('0:00');
       vi.advanceTimersByTime(65_000);
@@ -382,7 +443,7 @@ describe('beginRecording (content)', () => {
         }
         return undefined;
       }),
-      showFrame: vi.fn((_rect, onStop) => {
+      showFrame: vi.fn((_rect, _bar, onStop) => {
         stopFrame = onStop;
         return frame;
       }),
@@ -397,7 +458,28 @@ describe('beginRecording (content)', () => {
     const started = await beginRecording(rect, t.io);
     expect(started.ok).toBe(true);
     expect(t.sent[0]).toEqual({ type: 'record-start', rect, viewport: { width: 1280, height: 720 }, dpr: 2, host: 'example.com' });
-    expect(t.io.showFrame).toHaveBeenCalledWith(rect, expect.any(Function));
+    expect(t.io.showFrame).toHaveBeenCalledWith(rect, placeRecordBar(rect, RECORD_BAR, { width: 1280, height: 720 }), expect.any(Function));
+  });
+
+  test('a box with no room for the bar is shrunk before the recording starts; the frame and the crop use the same box', async () => {
+    const t = io({ ok: true });
+    Object.assign(t.io.win, { innerWidth: 1440, innerHeight: 800 });
+    const full = { x: 0, y: 0, width: 1440, height: 800 };
+    await beginRecording(full, t.io);
+    const sent = t.sent[0] as Extract<ContentToBg, { type: 'record-start' }>;
+    expect(sent.rect.height).toBeLessThan(800);
+    const [framed, at] = vi.mocked(t.io.showFrame).mock.calls[0]!;
+    expect(framed).toEqual(sent.rect);
+    expect(intersects({ ...at, ...RECORD_BAR }, grow(sent.rect))).toBe(false);
+  });
+
+  test('a box too small to keep once the bar has room is refused before anything starts', async () => {
+    const t = io({ ok: true });
+    Object.assign(t.io.win, { innerWidth: 1440, innerHeight: 33 });
+    const result = await beginRecording({ x: 0, y: 0, width: 1440, height: 33 }, t.io);
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/stop bar/i) });
+    expect(t.sent).toEqual([]);
+    expect(t.io.showFrame).not.toHaveBeenCalled();
   });
 
   test('no frame without a recorder behind it: a refusal or a failed send is a message to show', async () => {

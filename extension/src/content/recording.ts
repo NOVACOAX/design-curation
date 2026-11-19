@@ -3,6 +3,7 @@
 // calls are injected so this runs in jsdom.
 import type { Rect } from '../shared/geometry.ts';
 import type { ContentToBg, RecordStartReply } from '../shared/messages.ts';
+import { planRecording, RECORD_BAR } from './recordFrame.ts';
 import type { RecordFrame } from './recordFrame.ts';
 
 /** How long to wait for the clip after Stop before freeing the tab. A late clip still opens in save.html. */
@@ -13,7 +14,7 @@ export type RecordingIo = {
   /** The page's bare hostname, which names the file. */
   host: string;
   send: (message: ContentToBg) => Promise<unknown>;
-  showFrame: (rect: Rect, onStop: (reason: 'stop' | 'escape') => void) => RecordFrame;
+  showFrame: (rect: Rect, barAt: { x: number; y: number }, onStop: (reason: 'stop' | 'escape') => void) => RecordFrame;
   /** The clip never came back after Stop. */
   onGivenUp: () => void;
 };
@@ -27,15 +28,22 @@ export type ActiveRecording = {
 
 const failure = (error: unknown) => `Couldn't start recording: ${error instanceof Error ? error.message : String(error)}`;
 
+const NO_ROOM = "Couldn't start recording: there's no room for the Stop bar outside that area. Drag a slightly smaller box.";
+
 /**
- * Starts recording `rect` (CSS px, every overlay of ours already gone). The frame goes up only once the worker says
- * a recorder is running, so there is never a frame with nothing recording behind it. Never rejects.
+ * Starts recording `chosen` (CSS px, every overlay of ours already gone). Where the Stop bar goes is settled first:
+ * a box with no room for it outside is shrunk, and the smaller box is what gets recorded and framed. The frame goes
+ * up only once the worker says a recorder is running, so there is never a frame with nothing recording behind it.
+ * Never rejects.
  */
-export async function beginRecording(rect: Rect, io: RecordingIo): Promise<{ ok: true; recording: ActiveRecording } | { ok: false; message: string }> {
+export async function beginRecording(chosen: Rect, io: RecordingIo): Promise<{ ok: true; recording: ActiveRecording } | { ok: false; message: string }> {
   const { win } = io;
+  const viewport = { width: win.innerWidth, height: win.innerHeight };
+  const plan = planRecording(chosen, RECORD_BAR, viewport);
+  if (!plan) return { ok: false, message: NO_ROOM };
+  const { rect } = plan;
   let reply: RecordStartReply | undefined;
   try {
-    const viewport = { width: win.innerWidth, height: win.innerHeight };
     const start: ContentToBg = { type: 'record-start', rect, viewport, dpr: win.devicePixelRatio, host: io.host };
     reply = (await io.send(start)) as RecordStartReply | undefined;
   } catch (error) {
@@ -64,7 +72,7 @@ export async function beginRecording(rect: Rect, io: RecordingIo): Promise<{ ok:
     giveUp = setTimeout(io.onGivenUp, GIVE_UP_MS);
   }
 
-  frame = io.showFrame(rect, stop);
+  frame = io.showFrame(rect, plan.bar, stop);
   win.addEventListener('resize', onResize);
   zoom?.addEventListener('change', onResize);
 
