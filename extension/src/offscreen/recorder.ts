@@ -5,12 +5,13 @@ import { cropRect } from '../shared/geometry.ts';
 import type { Rect, Viewport } from '../shared/geometry.ts';
 import { fileNameFor } from '../shared/mediaPlan.ts';
 import type { StoredMedia } from '../shared/mediaStore.ts';
+import { RECORDING_CAP_MS } from '../shared/messages.ts';
 import type { OffscreenRequest, RecordingResult, RecordStartReply, RecordStopReason } from '../shared/messages.ts';
 
 type RecordRequest = Extract<OffscreenRequest, { type: 'record' }>;
 
 /** The recorder stops itself here; the timer in the page is only for show. */
-export const RECORDING_CAP_MS = 120_000;
+export { RECORDING_CAP_MS };
 const MIN_RECORDING_MS = 500;
 
 const MIME_PREFERENCE = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -87,10 +88,12 @@ type Current = {
   timer?: unknown;
 };
 
-/** One recorder for the whole browser. Neither method rejects. */
+/** One recorder for the whole browser. Neither `start` nor `stop` rejects. */
 export function createRecorder(deps: RecorderDeps): {
   start: (request: RecordRequest) => Promise<RecordStartReply>;
   stop: (reason: RecordStopReason) => Promise<void>;
+  /** Whether a recording is starting or running here (the worker asks, to spot a lock left by a lost recorder). */
+  recording: () => boolean;
 } {
   let current: Current | null = null;
 
@@ -138,7 +141,7 @@ export function createRecorder(deps: RecorderDeps): {
     deps.finished(mine.tabId, result);
   }
 
-  return { start, stop };
+  return { start, stop, recording: () => current !== null };
 }
 
 /** Resolves once the video has a frame, so its size is known. */

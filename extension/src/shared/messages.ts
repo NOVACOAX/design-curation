@@ -12,6 +12,9 @@ import type { Settings } from './settings.ts';
  */
 export type RecordStopReason = 'stop' | 'escape' | 'resize' | 'cap' | 'tab-closed' | 'navigated';
 
+/** The 2 minute cap. The offscreen recorder stops itself here; the worker also uses it to spot a stale lock. */
+export const RECORDING_CAP_MS = 120_000;
+
 /** How a recording went: the clip now in the media store, or why there is none. */
 export type RecordingResult =
   | { ok: true; captureId: string; mime: string; fileName: string; durationMs: number; reason: RecordStopReason }
@@ -116,7 +119,8 @@ export type PageToBg =
  * A `snapshot` crops the captured tab (`dataUrl`) to `rect`, scaled by the image's width over `viewport.width`,
  * stores the PNG and answers a `SnapshotReply`; `host` (a bare hostname) names the file.
  * A `record` opens the tab stream `streamId` and records `rect` of it, answering a `RecordStartReply` once it runs;
- * `record-stop` ends it, and the result comes back later as a `RecordFinished`.
+ * `record-stop` ends it, and the result comes back later as a `RecordFinished`. `record-status` answers
+ * `{ recording: boolean }`: whether this document has a recorder starting or running.
  */
 export type OffscreenRequest =
   | {
@@ -128,7 +132,8 @@ export type OffscreenRequest =
     }
   | { target: 'offscreen'; type: 'snapshot'; dataUrl: string; rect: Rect; viewport: Viewport; host: string }
   | { target: 'offscreen'; type: 'record'; streamId: string; rect: Rect; viewport: Viewport; dpr: number; host: string; tabId: number }
-  | { target: 'offscreen'; type: 'record-stop'; reason: RecordStopReason };
+  | { target: 'offscreen'; type: 'record-stop'; reason: RecordStopReason }
+  | { target: 'offscreen'; type: 'record-status' };
 
 /** Offscreen document → service worker, whenever a recording ends: the clip (or why not) for tab `tabId`. */
 export type RecordFinished = { type: 'record-finished'; tabId: number; result: RecordingResult };

@@ -2,6 +2,7 @@
 // stopping it when its tab closes or navigates, and sending the clip to the tab's panel, or to save.html when the
 // tab can't show one. The worker can be stopped during a 2 minute recording, so what's running is kept in
 // chrome.storage.session, never in a module variable. The chrome calls are injected so this can be tested.
+import { RECORDING_CAP_MS } from '../shared/messages.ts';
 import type { BgToContent, ContentToBg, OffscreenRequest, PanelInit, RecordingResult, RecordStartReply, RecordStopReason } from '../shared/messages.ts';
 import { dropCarry, saveInitKey, takeCarry, withCarry } from './panelInits.ts';
 import type { SessionArea } from './panelInits.ts';
@@ -12,6 +13,14 @@ type RecordStart = Extract<ContentToBg, { type: 'record-start' }>;
 type Active = { tabId: number; tabUrl: string; pageTitle: string; host: string; startedAt: number; closed?: boolean };
 
 const KEY = 'recording';
+
+/** A lock this old can't be a recording: the recorder stops itself at the cap. */
+const STALE_AFTER_MS = RECORDING_CAP_MS + 30_000;
+/**
+ * A lock younger than this may be a recording still starting (the offscreen document not yet asked), so only an
+ * older one is checked with the offscreen document.
+ */
+const START_GRACE_MS = 15_000;
 
 export type RecordingDeps = {
   area: SessionArea;
@@ -37,6 +46,34 @@ async function active(area: SessionArea): Promise<Active | null> {
   return ((await area.get(KEY))[KEY] as Active | undefined) ?? null;
 }
 
+/** Clears the lock only while it is still `mine`: another tab's recording that replaced it is left alone. */
+async function release(area: SessionArea, mine: Active): Promise<void> {
+  const now = await active(area);
+  if (now && now.tabId === mine.tabId && now.startedAt === mine.startedAt) await area.remove(KEY);
+}
+
+/** Whether the offscreen document has a recorder starting or running. No document, or no answer, is no. */
+async function offscreenRecording(deps: RecordingDeps): Promise<boolean> {
+  try {
+    const reply = (await deps.toOffscreen({ target: 'offscreen', type: 'record-status' })) as { recording?: boolean } | undefined;
+    return reply?.recording === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A lock whose recorder is gone: past the cap, or (once past starting) the offscreen document isn't recording. A
+ * crashed or recreated offscreen document never sends `record-finished`, and its lock would refuse every later
+ * recording until Chrome restarted.
+ */
+async function isStale(running: Active, deps: RecordingDeps): Promise<boolean> {
+  const age = deps.now() - running.startedAt;
+  if (age > STALE_AFTER_MS) return true;
+  if (age < START_GRACE_MS) return false;
+  return !(await offscreenRecording(deps));
+}
+
 /**
  * Starts recording `request.rect` of `tab`, the tab that asked. Refused while any tab is recording; when that's
  * another tab, it's brought to the front. Never rejects: anything that goes wrong is an `ok: false` to show.
@@ -47,15 +84,18 @@ export async function startTabRecording(
   deps: RecordingDeps,
 ): Promise<RecordStartReply> {
   const { area } = deps;
+  let entry: Active;
   try {
-    const running = await active(area);
+    const found = await active(area);
+    const running = found && (await isStale(found, deps)) ? null : found;
+    if (found && !running) await release(area, found);
     if (running) {
       if (running.tabId === tab.id) return { ok: false, message: 'Already recording in this tab.' };
       await deps.focusTab(running.tabId).catch(() => {});
       return { ok: false, message: 'Already recording in another tab.' };
     }
     // Kept before the recorder starts, so a tab closed while it starts still stops it.
-    const entry: Active = { tabId: tab.id, tabUrl: tab.url ?? '', pageTitle: tab.title ?? '', host: request.host, startedAt: deps.now() };
+    entry = { tabId: tab.id, tabUrl: tab.url ?? '', pageTitle: tab.title ?? '', host: request.host, startedAt: deps.now() };
     await area.set({ [KEY]: entry });
   } catch (error) {
     return { ok: false, message: `Couldn't start recording: ${message(error)}` };
@@ -67,42 +107,44 @@ export async function startTabRecording(
     const record: OffscreenRequest = { target: 'offscreen', type: 'record', streamId, rect, viewport, dpr, host, tabId: tab.id };
     const reply = (await deps.toOffscreen(record)) as RecordStartReply | undefined;
     if (reply?.ok) return reply;
-    await area.remove(KEY);
+    await release(area, entry);
     return reply ?? { ok: false, message: "Couldn't start recording: the recorder didn't answer. Try again." };
   } catch (error) {
-    await area.remove(KEY).catch(() => {});
+    await release(area, entry).catch(() => {});
     return { ok: false, message: `Couldn't start recording: ${message(error)}` };
   }
 }
 
-async function stop(reason: RecordStopReason, deps: RecordingDeps): Promise<void> {
+async function stop(running: Active, reason: RecordStopReason, deps: RecordingDeps): Promise<void> {
   try {
     await deps.toOffscreen({ target: 'offscreen', type: 'record-stop', reason });
   } catch (error) {
     // No offscreen document, so no recorder: forget the recording rather than refuse every later one.
     console.error('Design Curation could not stop the recording', error);
-    await deps.area.remove(KEY).catch(() => {});
+    await release(deps.area, running).catch(() => {});
   }
 }
 
 /** Stop, Esc or a resize in tab `tabId`. Only the tab being recorded can stop it. */
 export async function stopTabRecording(tabId: number, reason: 'stop' | 'escape' | 'resize', deps: RecordingDeps): Promise<void> {
-  if ((await active(deps.area))?.tabId === tabId) await stop(reason, deps);
+  const running = await active(deps.area);
+  if (running?.tabId === tabId) await stop(running, reason, deps);
 }
 
 /** A tab closed: if it was recording, stop, and send the clip to save.html since the tab can't show a panel. */
 export async function tabClosed(tabId: number, deps: RecordingDeps): Promise<void> {
   const running = await active(deps.area);
   if (running?.tabId !== tabId) return;
-  await deps.area.set({ [KEY]: { ...running, closed: true } satisfies Active });
-  await stop('tab-closed', deps);
+  const closed: Active = { ...running, closed: true };
+  await deps.area.set({ [KEY]: closed });
+  await stop(closed, 'tab-closed', deps);
 }
 
 /** A tab's address changed: if it was recording and this is more than a new #hash, stop. */
 export async function tabNavigated(tabId: number, url: string, deps: RecordingDeps): Promise<void> {
   const running = await active(deps.area);
   if (running?.tabId !== tabId || withoutHash(url) === withoutHash(running.tabUrl)) return;
-  await stop('navigated', deps);
+  await stop(running, 'navigated', deps);
 }
 
 /** Whether the tab's content script took the result, which it does only while it still shows that recording. */
@@ -123,7 +165,7 @@ async function delivered(tabId: number, result: RecordingResult, deps: Recording
 export async function recordingFinished(tabId: number, result: RecordingResult, deps: RecordingDeps): Promise<void> {
   const { area } = deps;
   const running = await active(area);
-  if (running?.tabId === tabId) await area.remove(KEY);
+  if (running?.tabId === tabId) await release(area, running);
   const tabGone = running?.tabId === tabId && running.closed === true;
 
   if (!result.ok) {

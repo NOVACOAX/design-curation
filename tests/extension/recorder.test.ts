@@ -342,6 +342,18 @@ describe('createRecorder (offscreen)', () => {
     expect(deps.finished).toHaveBeenCalledWith(7, { ok: true, captureId: 'rec-1', mime: 'video/mp4', fileName, durationMs: 3000, reason: 'stop' });
   });
 
+  test('says whether it is recording, from the moment a start arrives until the clip is announced', async () => {
+    const { deps } = recorderDeps();
+    const recorder = createRecorder(deps);
+    expect(recorder.recording()).toBe(false);
+    const starting = recorder.start(recordRequest());
+    expect(recorder.recording()).toBe(true);
+    await starting;
+    expect(recorder.recording()).toBe(true);
+    await recorder.stop('stop');
+    expect(recorder.recording()).toBe(false);
+  });
+
   test('one recorder at a time: a second start is refused while one runs', async () => {
     const { deps } = recorderDeps();
     const recorder = createRecorder(deps);
@@ -559,7 +571,7 @@ function swDeps(extra: Partial<Omit<RecordingDeps, 'area'>> = {}, area = fakeAre
     area,
     streamIdFor: vi.fn<RecordingDeps['streamIdFor']>(async () => 'stream-9'),
     ensureOffscreen: vi.fn<RecordingDeps['ensureOffscreen']>(async () => {}),
-    toOffscreen: vi.fn<RecordingDeps['toOffscreen']>(async () => ({ ok: true })),
+    toOffscreen: vi.fn<RecordingDeps['toOffscreen']>(async request => (request.type === 'record-status' ? { recording: true } : { ok: true })),
     focusTab: vi.fn<RecordingDeps['focusTab']>(async () => {}),
     toTab: vi.fn<RecordingDeps['toTab']>(async () => ({ handled: true })),
     openSavePage: vi.fn<RecordingDeps['openSavePage']>(async () => {}),
@@ -617,6 +629,76 @@ describe('startTabRecording (worker)', () => {
     const refused = swDeps({ toOffscreen: async () => ({ ok: false, message: "Couldn't start recording: Permission denied" }) });
     expect(await startTabRecording(tab, startMessage, refused)).toEqual({ ok: false, message: "Couldn't start recording: Permission denied" });
     expect(await startTabRecording({ ...tab, id: 8 }, startMessage, swDeps({}, refused.area))).toEqual({ ok: true });
+  });
+});
+
+describe('a recording lock that outlived its recorder (worker)', () => {
+  const other = { tabId: 8, tabUrl: 'https://other.com/', pageTitle: 'Other', host: 'other.com' };
+  const status = (recording: unknown) =>
+    vi.fn<RecordingDeps['toOffscreen']>(async request => (request.type === 'record-status' ? recording : { ok: true }));
+
+  test('older than the cap plus 30 s: cleared, and this recording starts', async () => {
+    const deps = swDeps({ now: () => RECORDING_CAP_MS + 30_001 });
+    deps.area.data.set('recording', { ...other, startedAt: 0 });
+    expect(await startTabRecording(tab, startMessage, deps)).toEqual({ ok: true });
+    expect(deps.focusTab).not.toHaveBeenCalled();
+    expect(deps.area.data.get('recording')).toMatchObject({ tabId: 7 });
+  });
+
+  test('the offscreen document says it is not recording (or is gone, or says nothing): cleared, and this one starts', async () => {
+    for (const answer of [{ recording: false }, undefined]) {
+      const deps = swDeps({ now: () => 60_000, toOffscreen: status(answer) });
+      deps.area.data.set('recording', { ...other, startedAt: 1000 });
+      expect(await startTabRecording(tab, startMessage, deps), JSON.stringify(answer)).toEqual({ ok: true });
+      expect(deps.toOffscreen).toHaveBeenCalledWith({ target: 'offscreen', type: 'record-status' });
+      expect(deps.focusTab).not.toHaveBeenCalled();
+    }
+    const gone = swDeps({
+      now: () => 60_000,
+      toOffscreen: vi.fn<RecordingDeps['toOffscreen']>(async request => {
+        if (request.type === 'record-status') throw new Error('Could not establish connection. Receiving end does not exist.');
+        return { ok: true };
+      }),
+    });
+    gone.area.data.set('recording', { ...other, startedAt: 1000 });
+    expect(await startTabRecording(tab, startMessage, gone)).toEqual({ ok: true });
+
+    // The same tab's own stuck lock is cleared the same way.
+    const same = swDeps({ now: () => 60_000, toOffscreen: status({ recording: false }) });
+    same.area.data.set('recording', { tabId: 7, tabUrl: tab.url, pageTitle: 'Work', host: 'example.com', startedAt: 1000 });
+    expect(await startTabRecording(tab, startMessage, same)).toEqual({ ok: true });
+  });
+
+  test('still recording: refused, and that tab is brought to the front', async () => {
+    const deps = swDeps({ now: () => 60_000, toOffscreen: status({ recording: true }) });
+    deps.area.data.set('recording', { ...other, startedAt: 1000 });
+    expect(await startTabRecording(tab, startMessage, deps)).toEqual({ ok: false, message: 'Already recording in another tab.' });
+    expect(deps.focusTab).toHaveBeenCalledWith(8);
+    expect(deps.area.data.get('recording')).toMatchObject({ tabId: 8 });
+  });
+
+  test('a recording still starting (its recorder not yet asked) is never taken for stale', async () => {
+    const deps = swDeps({ now: () => 2000, toOffscreen: status({ recording: false }) });
+    deps.area.data.set('recording', { ...other, startedAt: 1000 });
+    expect(await startTabRecording(tab, startMessage, deps)).toEqual({ ok: false, message: 'Already recording in another tab.' });
+  });
+
+  test("a failed start only clears its own lock, never another tab's that replaced it", async () => {
+    const deps = swDeps();
+    vi.mocked(deps.toOffscreen).mockImplementation(async request => {
+      if (request.type !== 'record') return { recording: true };
+      deps.area.data.set('recording', { ...other, startedAt: 2000 }); // another tab's start won the race
+      return { ok: false, message: "Couldn't start recording: Permission denied" };
+    });
+    expect(await startTabRecording(tab, startMessage, deps)).toMatchObject({ ok: false });
+    expect(deps.area.data.get('recording')).toEqual({ ...other, startedAt: 2000 });
+
+    const throwing = swDeps({ streamIdFor: async () => {
+      throwing.area.data.set('recording', { ...other, startedAt: 2000 });
+      throw new Error('no grant');
+    } });
+    expect(await startTabRecording(tab, startMessage, throwing)).toMatchObject({ ok: false });
+    expect(throwing.area.data.get('recording')).toEqual({ ...other, startedAt: 2000 });
   });
 });
 

@@ -62,4 +62,5 @@ chrome.runtime.onMessage.addListener((message: OffscreenRequest | { target?: str
     void recorder.stop(request.reason);
     sendResponse({ ok: true });
   }
+  if (request.type === 'record-status') sendResponse({ recording: recorder.recording() });
 });
