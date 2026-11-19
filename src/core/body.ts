@@ -100,6 +100,7 @@ export function renderBody(fm: RefFrontMatter): string {
   const source = [`Platform: ${s.platform} (${s.kind})`];
   if (s.url) source.push(`URL: ${s.url}`);
   if (s.original_post) source.push(`Original post: ${s.original_post}`);
+  if (s.page_url) source.push(`Found on: ${s.page_url}`);
   if (s.author) source.push(`Author: ${s.author}`);
   if (s.file_name) source.push(`File: ${s.file_name}`);
   add('## Source', '', ...bullets(source));

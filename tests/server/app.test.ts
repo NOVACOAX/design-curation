@@ -91,6 +91,33 @@ describe('POST /api/refs', () => {
     expect(queue.enqueue).toHaveBeenCalledWith(id);
   });
 
+  test('an upload keeps page_url', async () => {
+    const res = await post('/api/refs', form({ file: png(), category: 'graphic', page_url: 'https://site.test/work' }));
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    expect((await readRef(id)).fm.source.page_url).toBe('https://site.test/work');
+  });
+
+  test('page_url is ignored on a link', async () => {
+    const res = await post('/api/refs', form({ url: 'https://example.com/', category: 'web', page_url: 'https://other.test/' }));
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    expect((await readRef(id)).fm.source.page_url).toBeUndefined();
+  });
+
+  test('a non-http page_url is rejected', async () => {
+    const res = await post('/api/refs', form({ file: png(), category: 'graphic', page_url: 'javascript:alert(1)' }));
+    expect(res.status).toBe(400);
+  });
+
+  test('page_url does not count for duplicates', async () => {
+    const page_url = 'https://site.test/work';
+    const first = await post('/api/refs', form({ file: png('a.png', 'one'), category: 'graphic', page_url }));
+    const second = await post('/api/refs', form({ file: png('b.png', 'two'), category: 'graphic', page_url }));
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+  });
+
   test('duplicate upload (same hash) → 409, force=1 → 201', async () => {
     const first = (await (await post('/api/refs', form({ file: png('a.png'), category: 'graphic' }))).json()) as { id: number };
     const dup = await post('/api/refs', form({ file: png('renamed.png'), category: 'graphic' }));

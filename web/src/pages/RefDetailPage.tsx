@@ -45,7 +45,7 @@ function webUrl(url: string | undefined): string | undefined {
 
 /** Where the ref came from: the original post if there is one, else the link. */
 export function sourceLink(fm: RefFrontMatter): string | undefined {
-  return webUrl(fm.source.original_post) ?? webUrl(fm.source.url);
+  return webUrl(fm.source.original_post) ?? webUrl(fm.source.url) ?? webUrl(fm.source.page_url);
 }
 
 function hostOf(url: string | undefined): string | undefined {

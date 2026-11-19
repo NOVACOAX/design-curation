@@ -63,6 +63,14 @@ test('renderBody labels sections from SECTION_SPECS and skips empty ones', () =>
   expect(body).not.toContain('## Colour grade');
 });
 
+test('renderBody lists the page an upload was found on', () => {
+  const body = renderBody(
+    minimalRef({ source: { kind: 'upload', platform: 'upload', file_name: 'a.png', page_url: 'https://site.test/work' } }),
+  );
+  expect(body).toContain('- Found on: https://site.test/work');
+  expect(body.indexOf('## Source')).toBeLessThan(body.indexOf('Found on:'));
+});
+
 test('renderBody includes notes and source, and copes with a bare ref', () => {
   const body = renderBody(full());
   expect(body).toContain('Use for the cover');

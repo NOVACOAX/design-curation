@@ -8,7 +8,7 @@ import type { RefDetail } from '../../web/src/api.ts';
 import { navigation } from '../../web/src/api.ts';
 import { FamilyPage } from '../../web/src/pages/FamilyPage.tsx';
 import { QueuePage } from '../../web/src/pages/QueuePage.tsx';
-import { RefDetailPage } from '../../web/src/pages/RefDetailPage.tsx';
+import { RefDetailPage, sourceLink } from '../../web/src/pages/RefDetailPage.tsx';
 import { SearchPage } from '../../web/src/pages/SearchPage.tsx';
 import { minimalRef, motionRef, photoAnalysis } from '../helpers.ts';
 
@@ -410,6 +410,13 @@ test('a source link that is not http(s) is not made a link', async () => {
   expect(await screen.findByRole('heading', { level: 1, name: 'Winter Window' })).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: /Open source/ })).not.toBeInTheDocument();
   for (const link of screen.queryAllByRole('link')) expect(link.getAttribute('href')).not.toMatch(/^javascript:/i);
+});
+
+test('sourceLink falls back to the page an upload was found on', () => {
+  const upload = { ...photo, source: { kind: 'upload' as const, platform: 'upload' as const, file_name: 'a.png', page_url: 'https://site.test/work' } };
+  expect(sourceLink(upload as RefFrontMatter)).toBe('https://site.test/work');
+  const unsafe = { ...upload, source: { ...upload.source, page_url: 'javascript:alert(1)' } };
+  expect(sourceLink(unsafe as RefFrontMatter)).toBeUndefined();
 });
 
 test('a proposed family can be accepted and merged', async () => {

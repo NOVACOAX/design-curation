@@ -41,7 +41,7 @@ function fontLines(fm: RefFrontMatter): string[] {
 
 function sourceLine(fm: RefFrontMatter): string {
   const s = fm.source;
-  const where = s.url ?? s.original_post ?? s.file_name ?? 'uploaded file';
+  const where = s.url ?? s.original_post ?? s.page_url ?? s.file_name ?? 'uploaded file';
   return `${s.platform}, ${where}${s.author ? `, by ${s.author}` : ''}`;
 }
 

@@ -42,6 +42,7 @@ export const Source = z.object({
   platform: Platform,
   url: z.string().optional(),
   original_post: z.string().optional(),
+  page_url: z.string().optional(),
   author: z.string().optional(),
   file_name: z.string().optional(),
   hash: z.string().optional(),

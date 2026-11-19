@@ -45,6 +45,15 @@ test('brief for two refs has both titles and a combined direction', () => {
   expect(combined).toMatch('Gradients');
 });
 
+test('brief names the page an upload was found on, not the file', () => {
+  const fm = minimalRef({
+    source: { kind: 'upload', platform: 'upload', file_name: 'IMG_0001.png', page_url: 'https://site.test/work' },
+  });
+  const md = renderBrief([{ fm, dir: '/x' }], 'brief');
+  expect(md).toContain('https://site.test/work');
+  expect(md).not.toContain('IMG_0001.png');
+});
+
 test('brief includes tool settings and marks estimates', () => {
   const fm = applyAnalysis(minimalRef({ category: 'photography', title: 'Shot' }), photoAnalysis(), 'warm-film-light');
   const md = renderBrief([{ fm, dir: '/x' }], 'brief');

@@ -412,6 +412,16 @@ export function createApp(deps: AppDeps): Hono {
     const file = form.file instanceof File && (form.file.size > 0 || form.file.name) ? form.file : undefined;
     const url = text(form.url);
     if (!file === !url) throw badRequest('Send either a file or a url');
+    const pageUrl = text(form.page_url);
+    if (pageUrl) {
+      let parsedPage: URL | undefined;
+      try {
+        parsedPage = new URL(pageUrl);
+      } catch {
+        parsedPage = undefined;
+      }
+      if (parsedPage?.protocol !== 'http:' && parsedPage?.protocol !== 'https:') throw badRequest('page_url must be an http(s) link');
+    }
     const range = parseRange(text(form.range_start), text(form.range_end));
     const force = ['1', 'true'].includes(text(form.force)?.toLowerCase() ?? '');
     const base = {
@@ -431,6 +441,7 @@ export function createApp(deps: AppDeps): Hono {
         const existing = await findDuplicate({ hash });
         if (existing !== null && !force) return c.json({ duplicateOf: existing }, 409);
         source = { kind: 'upload', platform: 'upload', file_name: fileName, hash };
+        if (pageUrl) source.page_url = pageUrl;
       } else {
         let parsed: URL;
         try {
