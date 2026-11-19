@@ -323,12 +323,44 @@ export function heicCommand(file: string, out: string, platform: NodeJS.Platform
     : ['heif-convert', ['-q', '92', file, out]];
 }
 
-/** HEIC/HEIF uploads become a sibling .jpg; everything else passes through. */
+/**
+ * Browser recorders (MediaRecorder) write WebM with no duration in the header, so probe reads 0 s and
+ * frame extraction fails. Remux with a stream copy (audio kept) so the container gets a duration; if that
+ * fails or still reads 0, re-encode to H.264/AAC MP4. Returns the file to use.
+ */
+async function fixMissingDuration(file: string): Promise<string> {
+  const ext = path.extname(file);
+  const base = file.slice(0, -ext.length);
+  const copied = `${base}.fixed${ext}`;
+  try {
+    await ffmpeg(['-loglevel', 'error', '-i', file, '-c', 'copy', copied]);
+    if ((await probe(copied)).duration > 0) return copied;
+  } catch {
+    // fall through to the re-encode
+  }
+  await fs.rm(copied, { force: true });
+  const encoded = `${base}.fixed.mp4`;
+  await ffmpeg([
+    '-loglevel', 'error', '-i', file,
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-movflags', '+faststart', encoded,
+  ]);
+  return encoded;
+}
+
+/** HEIC/HEIF uploads become a sibling .jpg; videos with no duration are remuxed; everything else passes through. */
 export async function normalizeUpload(file: string): Promise<string> {
-  if (!/\.(heic|heif)$/i.test(file)) return file;
-  const out = file.replace(/\.(heic|heif)$/i, '.jpg');
-  await run(...heicCommand(file, out));
-  return out;
+  if (/\.(heic|heif)$/i.test(file)) {
+    const out = file.replace(/\.(heic|heif)$/i, '.jpg');
+    await run(...heicCommand(file, out));
+    return out;
+  }
+  if (/\.(webm|mp4|mov)$/i.test(file)) {
+    // An unreadable file passes through; the capture pipeline reports it with its own error.
+    const info = await probe(file).catch(() => undefined);
+    if (info?.hasVideo && info.duration === 0) return fixMissingDuration(file);
+  }
+  return file;
 }
 
 export function sha256File(file: string): Promise<string> {

@@ -230,6 +230,45 @@ describe('normalizeUpload', () => {
     expect(await normalizeUpload(f)).toBe(f);
   });
 
+  test('remuxes a video with no duration so it has one', async () => {
+    // Encoding to a pipe leaves the WebM header without a duration, like MediaRecorder output.
+    const { stdout } = await run(
+      'ffmpeg',
+      [
+        '-nostdin', '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'testsrc=d=2:s=160x120:r=10',
+        '-f', 'lavfi', '-i', 'sine=d=2',
+        '-c:v', 'libvpx', '-c:a', 'libopus', '-f', 'webm', 'pipe:1',
+      ],
+      { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 },
+    );
+    const rec = path.join(await freshDir('norec'), 'rec.webm');
+    await fs.writeFile(rec, stdout);
+    expect((await probe(rec)).duration).toBe(0);
+
+    const out = await normalizeUpload(rec);
+    expect(out).not.toBe(rec);
+    expect(path.dirname(out)).toBe(path.dirname(rec));
+    const info = await probe(out);
+    expect(info.duration).toBeGreaterThan(1.8);
+    expect(info.duration).toBeLessThan(2.2);
+    const streams = await run('ffprobe', [
+      '-v', 'error', '-print_format', 'json', '-show_streams', out,
+    ]);
+    const types = (JSON.parse(String(streams.stdout)) as { streams: { codec_type: string }[] }).streams.map(
+      s => s.codec_type,
+    );
+    expect(types).toContain('audio');
+    expect(types).toContain('video');
+  }, SLOW);
+
+  test('leaves a video with a duration alone', async () => {
+    const f = path.join(await freshDir('hasdur'), 'clip.mp4');
+    await makeVideo(f, 1, 10);
+    expect((await probe(f)).duration).toBeGreaterThan(0);
+    expect(await normalizeUpload(f)).toBe(f);
+  }, SLOW);
+
   test.skipIf(process.platform !== 'darwin')('converts HEIC to a sibling JPEG via sips', async () => {
     const src = path.join(work, 'photo.png');
     await sharp({ create: { width: 64, height: 48, channels: 3, background: '#336699' } }).png().toFile(src);
