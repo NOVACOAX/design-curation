@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { TabSession } from '../../extension/src/content/session.ts';
+import { panelController, resolveMedia } from '../../extension/src/panel/panel.ts';
+import type { PanelDeps } from '../../extension/src/panel/panel.ts';
+import type { SaveResult } from '../../extension/src/shared/api.ts';
+import { guessCategory } from '../../extension/src/shared/categories.ts';
+import type { PanelInit } from '../../extension/src/shared/messages.ts';
+
+const pageInit: PanelInit = { kind: 'page', tabUrl: 'https://example.com/work', pageTitle: 'Example work', url: 'https://example.com/work' };
+
+function setup(init: PanelInit, result: SaveResult = { kind: 'saved', id: 42 }, extra: Partial<PanelDeps> = {}) {
+  const deps = {
+    upload: vi.fn<PanelDeps['upload']>(async () => result),
+    remember: vi.fn<PanelDeps['remember']>(),
+    openRef: vi.fn<PanelDeps['openRef']>(),
+    post: vi.fn<PanelDeps['post']>(),
+    store: vi.fn<NonNullable<PanelDeps['store']>>(async () => 'cap-1'),
+    discard: vi.fn<NonNullable<PanelDeps['discard']>>(async () => {}),
+  };
+  panelController(document, init, { ...deps, ...extra });
+  return deps;
+}
+
+const notes = () => document.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')!;
+const pickedChip = () => document.querySelector<HTMLButtonElement>('[data-category][aria-pressed="true"]')!;
+const chip = (category: string) => document.querySelector<HTMLButtonElement>(`[data-category="${category}"]`)!;
+const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === text);
+const text = () => document.body.textContent ?? '';
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+function key(target: Element, keyName: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event;
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('panelController', () => {
+  test('focuses the notes and pre-picks the guessed category', () => {
+    setup(pageInit);
+    expect(document.activeElement).toBe(notes());
+    expect(pickedChip().dataset.category).toBe(guessCategory('page', pageInit.url, {}));
+    expect(document.querySelectorAll('[data-category]')).toHaveLength(6);
+  });
+
+  test('pre-picks a recognised site and a remembered kind', () => {
+    const youtube = 'https://www.youtube.com/watch?v=abc';
+    setup({ ...pageInit, kind: 'link', url: youtube });
+    expect(pickedChip().dataset.category).toBe(guessCategory('link', youtube, {}));
+    expect(pickedChip().dataset.category).toBe('videography');
+
+    document.body.innerHTML = '';
+    setup({ ...pageInit }, undefined, { memory: { page: 'app' } });
+    expect(pickedChip().dataset.category).toBe('app');
+  });
+
+  test('Enter in the notes saves with the category and note', async () => {
+    const deps = setup(pageInit);
+    chip('motion').click();
+    notes().value = 'nice grid';
+    const event = key(notes(), 'Enter');
+    expect(event.defaultPrevented).toBe(true);
+    await flush();
+    expect(deps.upload).toHaveBeenCalledTimes(1);
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ category: 'motion', note: 'nice grid', url: pageInit.url });
+  });
+
+  test('Shift+Enter adds a new line instead of saving', async () => {
+    const deps = setup(pageInit);
+    notes().value = 'first line';
+    const event = key(notes(), 'Enter', { shiftKey: true });
+    expect(event.defaultPrevented).toBe(false);
+    await flush();
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  test('a duplicate offers Open and Save anyway, which forces', async () => {
+    const deps = setup(pageInit, { kind: 'duplicate', id: 12 });
+    notes().value = 'again';
+    key(notes(), 'Enter');
+    await flush();
+    expect(text()).toContain('Already in the library as #12');
+
+    button('Open')!.click();
+    expect(deps.openRef).toHaveBeenCalledWith(12);
+
+    deps.upload.mockResolvedValueOnce({ kind: 'saved', id: 13 });
+    button('Save anyway')!.click();
+    await flush();
+    expect(deps.upload).toHaveBeenCalledTimes(2);
+    expect(deps.upload.mock.calls[1]![0]).toMatchObject({ category: 'web', note: 'again', force: true });
+    expect(text()).toContain('Saved · #13');
+  });
+
+  test('an error keeps the notes and chip, shows the message, and Retry sends the same values', async () => {
+    const deps = setup(pageInit, { kind: 'error', message: "Can't reach the server at http://design.home", retryable: true });
+    chip('graphic').click();
+    notes().value = 'keep me';
+    key(notes(), 'Enter');
+    await flush();
+
+    expect(text()).toContain("Can't reach the server at http://design.home");
+    expect(notes().value).toBe('keep me');
+    expect(pickedChip().dataset.category).toBe('graphic');
+    expect(deps.remember).not.toHaveBeenCalled();
+
+    button('Retry')!.click();
+    await flush();
+    expect(deps.upload).toHaveBeenCalledTimes(2);
+    expect(deps.upload.mock.calls[1]![0]).toEqual(deps.upload.mock.calls[0]![0]);
+  });
+
+  test('after saving it shows the id, remembers the category, and closes 3 s later', async () => {
+    vi.useFakeTimers();
+    const deps = setup(pageInit, { kind: 'saved', id: 42 });
+    chip('app').click();
+    key(notes(), 'Enter');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(text()).toContain('Saved · #42');
+    expect(deps.remember).toHaveBeenCalledWith('page', 'app');
+    expect(deps.post).toHaveBeenCalledWith({ type: 'saved' });
+    button('Open')!.click();
+    expect(deps.openRef).toHaveBeenCalledWith(42);
+
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(deps.post).not.toHaveBeenCalledWith({ type: 'close' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deps.post).toHaveBeenCalledWith({ type: 'close' });
+  });
+
+  test('a streamed video offers Save page link by default, and Record it asks the host to record', async () => {
+    const videoInit: PanelInit = {
+      kind: 'video',
+      tabUrl: 'https://example.com/reel',
+      pageTitle: 'Reel',
+      videoChoice: { primary: 'choose', canRecord: true },
+    };
+    const deps = setup(videoInit, { kind: 'saved', id: 5 }, { media: async () => null });
+    await flush();
+    const link = button('Save page link')!;
+    expect(link).toBeDefined();
+    expect(link.getAttribute('aria-pressed')).toBe('true');
+    expect(button('Record it')).toBeDefined();
+
+    // Save sends the page as a link.
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ category: 'videography', url: videoInit.tabUrl });
+    expect(deps.upload.mock.calls[0]![0]).not.toHaveProperty('captureId');
+
+    document.body.innerHTML = '';
+    const again = setup(videoInit, undefined, { media: async () => null });
+    await flush();
+    button('Record it')!.click();
+    expect(again.post).toHaveBeenCalledWith({ type: 'record-element' });
+    expect(again.upload).not.toHaveBeenCalled();
+  });
+
+  test('a fetched image is stored, then saved as a file with the page title and URL', async () => {
+    const blob = new Blob(['png'], { type: 'image/png' });
+    const imageInit: PanelInit = { kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A page', fetchUrl: 'https://cdn.example.com/x.png' };
+    const deps = setup(imageInit, { kind: 'saved', id: 9 }, { media: async () => blob });
+    await flush();
+    expect(deps.store).toHaveBeenCalledWith(blob);
+    expect(pickedChip().dataset.category).toBe('graphic');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({
+      category: 'graphic',
+      captureId: 'cap-1',
+      title: 'A page',
+      pageUrl: 'https://example.com/a',
+    });
+    expect(deps.upload.mock.calls[0]![0]).not.toHaveProperty('url');
+  });
+
+  test("an image that can't be fetched shows an error and keeps the notes", async () => {
+    const imageInit: PanelInit = { kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A page', fetchUrl: 'https://cdn.example.com/x.png' };
+    let resolve!: (b: Blob | null) => void;
+    const deps = setup(imageInit, undefined, { media: () => new Promise(r => (resolve = r)) });
+    notes().value = 'typed early';
+    resolve(null);
+    await flush();
+    expect(text()).toContain("Couldn't get this image.");
+    expect(notes().value).toBe('typed early');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload).not.toHaveBeenCalled();
+  });
+
+  test('Esc closes without saving and throws away stored media', async () => {
+    const deps = setup(pageInit);
+    notes().value = 'never mind';
+    key(notes(), 'Escape');
+    await flush();
+    expect(deps.post).toHaveBeenCalledWith({ type: 'close' });
+    expect(deps.upload).not.toHaveBeenCalled();
+
+    document.body.innerHTML = '';
+    const blob = new Blob(['png'], { type: 'image/png' });
+    const withMedia = setup({ kind: 'image', tabUrl: 'https://example.com/a', pageTitle: 'A' }, undefined, { media: async () => blob });
+    await flush();
+    key(notes(), 'Escape');
+    await flush();
+    expect(withMedia.discard).toHaveBeenCalledWith('cap-1');
+    expect(withMedia.post).toHaveBeenCalledWith({ type: 'close' });
+    expect(withMedia.upload).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveMedia', () => {
+  const png = new Blob(['p'], { type: 'image/png' });
+  const svg = new Blob(['<svg/>'], { type: 'image/svg+xml' });
+  const html = new Blob(['<html>'], { type: 'text/html' });
+  const mp4 = new Blob(['v'], { type: 'video/mp4' });
+  const playlist = new Blob(['#EXTM3U'], { type: 'application/vnd.apple.mpegurl' });
+
+  function io(fetched: Blob | null = null, converted: Blob | null = png) {
+    return { fetch: vi.fn(async () => fetched), toPng: vi.fn(async () => converted) };
+  }
+
+  test('keeps an accepted image the page fetched', async () => {
+    const deps = io();
+    expect(await resolveMedia({ kind: 'image', fromPage: png, url: 'https://x/a.png', convertToPng: false }, deps)).toBe(png);
+    expect(deps.fetch).not.toHaveBeenCalled();
+    expect(deps.toPng).not.toHaveBeenCalled();
+  });
+
+  test('converts other image formats, or when the plan asks, to PNG', async () => {
+    const deps = io();
+    expect(await resolveMedia({ kind: 'image', fromPage: svg, url: 'https://x/a.svg' }, deps)).toBe(png);
+    expect(deps.toPng).toHaveBeenCalledWith(svg);
+    const again = io();
+    const webp = new Blob(['w'], { type: 'image/webp' });
+    await resolveMedia({ kind: 'image', fromPage: webp, url: 'https://x/a.avif', convertToPng: true }, again);
+    expect(again.toPng).toHaveBeenCalledWith(webp);
+  });
+
+  test('fetches under the extension when the page could not, and gives up with null', async () => {
+    const deps = io(png);
+    expect(await resolveMedia({ kind: 'image', fromPage: null, url: 'https://x/a.png' }, deps)).toBe(png);
+    expect(deps.fetch).toHaveBeenCalledWith('https://x/a.png');
+    // HTML (a login page) can't be decoded as an image.
+    expect(await resolveMedia({ kind: 'image', fromPage: html, url: 'https://x/a.png' }, io(html, null))).toBeNull();
+    expect(await resolveMedia({ kind: 'image', fromPage: null }, io())).toBeNull();
+  });
+
+  test("a video must be video/*: a playlist or HTML isn't a file", async () => {
+    expect(await resolveMedia({ kind: 'video', fromPage: mp4, url: 'https://x/v.mp4' }, io())).toBe(mp4);
+    expect(await resolveMedia({ kind: 'video', fromPage: playlist, url: 'https://x/v.m3u8' }, io(playlist))).toBeNull();
+    expect(await resolveMedia({ kind: 'video', fromPage: null, url: 'https://x/v.mp4' }, io(mp4))).toBe(mp4);
+  });
+});
+
+describe('TabSession', () => {
+  test('lets one UI in at a time and refocuses it when busy', () => {
+    const session = new TabSession();
+    const refocusPanel = vi.fn();
+    expect(session.state).toBe('idle');
+    expect(session.begin('panel', refocusPanel)).toBe(true);
+    expect(session.state).toBe('panel');
+    expect(session.begin('selecting')).toBe(false);
+    expect(session.begin('panel')).toBe(false);
+    expect(refocusPanel).toHaveBeenCalledTimes(2);
+
+    session.end();
+    expect(session.state).toBe('idle');
+    const refocusRecording = vi.fn();
+    expect(session.begin('recording', refocusRecording)).toBe(true);
+    expect(session.begin('panel')).toBe(false);
+    expect(session.begin('recording')).toBe(false);
+    expect(refocusRecording).toHaveBeenCalledTimes(2);
+    expect(refocusPanel).toHaveBeenCalledTimes(2);
+  });
+});

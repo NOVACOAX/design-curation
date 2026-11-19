@@ -4,9 +4,19 @@
     <meta charset="utf-8" />
     <title>Design Curation</title>
     <link rel="stylesheet" href="../shared/styles.css" />
+    <style>
+      .popup { display: grid; gap: 10px; }
+      .popup-actions { display: grid; gap: 6px; }
+      .popup-actions button { text-align: left; }
+    </style>
   </head>
   <body class="popup">
     <p class="label">Design Curation</p>
+    <div class="popup-actions">
+      <button type="button" data-kind="page">Save page</button>
+      <button type="button" class="quiet" data-kind="snapshot">Snapshot area</button>
+      <button type="button" class="quiet" data-kind="recording">Record area</button>
+    </div>
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>
