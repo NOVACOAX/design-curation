@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Design Curation",
   "short_name": "Curation",
-  "description": "the user's design reference library",
+  "description": "A private library of design references",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -1,6 +1,6 @@
 // Registers the server's MCP with Claude Code on this machine (user scope, so every project sees it),
 // replacing any earlier design-curation registration. Asks for the token; DC_TOKEN skips the question.
-// The address is DC_PUBLIC_URL from the environment or deploy/server.env, else the Tailscale address.
+// The address is DC_PUBLIC_URL from the environment or deploy/server.env, else http://127.0.0.1:4637.
 //
 // Run: pnpm run register-mcp
 import { execFile } from 'node:child_process';

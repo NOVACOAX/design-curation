@@ -7,7 +7,7 @@ import type { Rect, Viewport } from './geometry.ts';
 import type { Settings } from './settings.ts';
 
 /**
- * Why a recording stopped. `stop` and `escape` are the user; `resize` is the window or zoom changing (the crop would be
+ * Why a recording stopped. `stop` and `escape` come from the user; `resize` is the window or zoom changing (the crop would be
  * wrong); `cap` is the 2 minute limit; `tab-closed` and `navigated` are the tab going away under it.
  */
 export type RecordStopReason = 'stop' | 'escape' | 'resize' | 'cap' | 'tab-closed' | 'navigated';

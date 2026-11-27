@@ -15,7 +15,7 @@ import { ask } from './shell.ts';
 import type { SignInSession } from '../src/capture/browser.ts';
 
 export const SCHEME = 'design-curation-signin';
-export const DEFAULT_SERVER = 'http://my-server.example-tailnet.ts.net:4637';
+export const DEFAULT_SERVER = 'http://127.0.0.1:4637';
 export const SUPPORT_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Design Curation');
 export const CONFIG_FILE = path.join(SUPPORT_DIR, 'signin.json');
 export const HELPER_PROFILE = path.join(SUPPORT_DIR, 'browser-profile');

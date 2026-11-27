@@ -1,30 +1,90 @@
 # Design Curation
 
-A private library of design references, sorted into six categories: Web, App, Photography, Videography, Graphic and Motion Graphics. You add refs in a small web app. It saves the media straight away, and Claude Code writes the breakdowns: palette, type, layout, motion, tool settings and direction for web/app. Any Claude Code project can then search the library and work from a ref ("redesign the hero using ref Stillpage", "grade these photos like ref 14").
+A self-hosted library of design references for people who work with [Claude Code](https://claude.com/claude-code).
 
-It runs as an always-on app on the home server (`my-server`, under CasaOS). Everything stays there as plain files in `/DATA/AppData/design-curation/library/`. `cat library/refs/0012-*/ref.md` is a readable brief even without the app.
+You save references (websites, app screens, photos, videos, graphics, motion pieces) in a small web app or from a Chrome extension. The server captures their media right away. Claude Code then writes a breakdown of each one (palette, type, layout, motion, tool settings, direction) through an MCP server, and files it into a style family. After that, any Claude Code project can search the library and work from a ref: "redesign the hero using ref Stillpage", "grade these photos like ref 14".
 
-- At home: http://design.home (Pi-hole's local DNS plus Nginx Proxy Manager, like the other `.home` apps)
-- On the LAN by address: http://192.168.1.50:4637
-- Anywhere, over Tailscale: http://my-server.example-tailnet.ts.net:4637
+- **Six categories:** Web, App, Photography, Videography, Graphic and Motion Graphics, each with its own analysis template.
+- **Plain files:** every ref is a folder with a readable `ref.md` plus its media. The SQLite index can always be rebuilt from those files.
+- **Your edits win:** fields you change in the app are locked, and later analyses never overwrite them.
+- **No AI calls from the app:** the app captures media and stores what you give it. All analysis is done by your own Claude Code session through the MCP.
+- **Nothing is hard-deleted:** deleting a ref moves it to `library/trash/`.
 
-The first visit asks for the token. Your browser then keeps a session cookie for a year, separately for each address.
+## How it works
 
-## Installing on the server
+```
+ Web app / Chrome extension ──▶ Server (Node 24, Hono) ──▶ library/refs/NNNN-slug/
+                                   │  captures with Playwright, ffmpeg, yt-dlp
+                                   │
+ Claude Code ◀── MCP at /mcp ──────┘  list_pending, get_ref_for_analysis, save_analysis, search_refs, …
+```
 
-You need, on the Mac: Node 24, pnpm, rsync and SSH access to the server (`ssh my-server` works without a password). On the server: Docker and CasaOS, and your user in the `docker` group. The image is built on the server, so the Mac doesn't need Docker.
+The server can run on your own machine (loopback, no auth) or on an always-on home server in Docker (token auth). The repo has a deploy script for a [CasaOS](https://casaos.io) host, but the compose file works with plain `docker compose` too.
 
-1. Install the dependencies and say where the server is:
+## Requirements
 
-   ```bash
-   pnpm install
-   ```
+- Node 24 or later (it runs the TypeScript directly, so there is no backend build) and pnpm
+- ffmpeg, ffprobe and yt-dlp on the machine that captures (`brew install ffmpeg yt-dlp` on macOS). The Docker image ships with them
+- Claude Code, to analyse and search refs
+- macOS for the optional sign-in helper. Everything else is cross-platform
+
+## Quick start (local)
+
+```bash
+pnpm install && pnpm run setup
+```
+
+`setup` checks for ffmpeg, ffprobe and yt-dlp, installs Playwright's Chromium, creates `library/` and builds the web app.
+
+```bash
+pnpm run server
+```
+
+This serves the app and API on http://127.0.0.1:4637. On loopback, auth is off and no token is needed.
+
+To use the library from Claude Code, register the local MCP server:
+
+```bash
+claude mcp add --transport http --scope user design-curation http://127.0.0.1:4637/mcp
+```
+
+Then say **"analyse new refs"** in any Claude Code session.
+
+## Daily use
+
+1. **Add refs** with **Add ref** in the header: drop files (jpg, png, webp, gif, heic, mp4, mov, webm), paste an image or link, or type a link. You pick the category. It's pre-selected where the source makes it obvious: YouTube is Videography, a website is Web.
+2. **Analyse them.** In any Claude Code session, say **"analyse new refs"**. Claude reads each new ref, writes its breakdown and files it into a style family. The app updates while it works. New families stay *proposed* (◇) until you accept, rename or merge them on the family page.
+3. **Use them.** In any project, ask Claude for a ref by number, name or family. **Copy brief** on a ref's page copies the same markdown brief Claude gets. Motion Graphics refs also have **Style guide**, a brief shaped as a style guide for a motion project.
+
+The **Queue** page lists refs that are still capturing, are waiting for analysis, need a sign-in, or failed.
+
+### What gets captured
+
+- **Websites:** desktop and mobile screenshots, a full-page screenshot, a short scroll recording, the fonts and colours in use, and the page text.
+- **YouTube, Vimeo, X and Instagram videos:** the video (up to 1080p) and frames from it.
+- **Instagram, Pinterest, Dribbble and Behance posts:** the post's images.
+- **whatships.com videos:** the video and the original X post.
+- **Long videos** (over 90 s): the import form asks which part you like, and the detailed frames cover that part.
+
+Importing the same link or file twice asks whether to open the existing ref or add it anyway.
+
+### Changing a ref
+
+On a ref's page you can edit its title, category, tags, family and notes. Claude's next analysis keeps whatever you changed. To correct a breakdown ("in ref 12 the accent is actually #D16D59"), ask Claude. **Re-analyse** sends a ref back to the queue and keeps the old breakdown until the new one is saved.
+
+## Self-hosting on a home server
+
+The server refuses to listen beyond loopback unless `DC_TOKEN` is set. Browsers sign in once with the token and keep a session cookie. The MCP, the extension and the sign-in helper send it as `Authorization: Bearer`.
+
+You need on your computer: Node 24, pnpm, rsync, and SSH access to the server without a password. On the server you need Docker, with your user in the `docker` group. CasaOS is optional. The image is built on the server, so your computer doesn't need Docker.
+
+1. Say where the server is:
 
    ```bash
    cp deploy/server.env.example deploy/server.env
    ```
 
-   The example already has the server's SSH host, addresses and data folder. Edit it if any of them change.
+   Set the SSH host, the LAN and public addresses, and the data folder. `deploy/server.env` is git-ignored. The compose template, `deploy/casaos/docker-compose.yml`, mounts `/DATA/AppData/design-curation` (the CasaOS convention). If you pick another data folder, change the volume there too.
 
 2. Deploy:
 
@@ -32,107 +92,93 @@ You need, on the Mac: Node 24, pnpm, rsync and SSH access to the server (`ssh my
    pnpm run deploy
    ```
 
-   This copies the repo to `/DATA/AppData/design-curation/src/` and builds the image there. That includes ffmpeg, yt-dlp, heif-convert and Chromium, so the first build takes a while. The first time, it also:
-   - makes a token
-   - writes the CasaOS compose file
-   - asks you to import that file in CasaOS (App Store → Custom Install → Import)
-   - prints the token once. **Save it in your password manager.**
+   This copies the repo to `<DC_REMOTE_DIR>/src/` and builds the image there. The image includes ffmpeg, yt-dlp, heif-convert and Chromium, so the first build takes a while. The first time, it also makes a token, writes the compose file (mode 600) and prints the token once. Save it in your password manager. On CasaOS it installs the app with `casaos-cli`, or tells you how to import the file. Without CasaOS, run `docker compose up -d` on the server with the written compose file.
 
-   Later deploys rebuild the image and recreate the container in place, keeping any settings you changed in CasaOS.
+   Later deploys rebuild the image and recreate the container in place.
 
-3. Move an existing library from the Mac (once). Stop the container, copy, start it again:
-
-   ```bash
-   ssh my-server docker stop design-curation
-   ```
+3. Optional: move an existing local library to the server. Stop the container first, then run:
 
    ```bash
    pnpm run migrate-library
    ```
 
+   It refuses to run while the container is up, and it checks that both sides have the same number of refs.
+
+4. Register the MCP on each machine where you use Claude Code:
+
    ```bash
-   ssh my-server docker start design-curation
+   pnpm run register-mcp
    ```
 
-   `migrate-library` refuses to run while the container is up, and checks that both sides have the same number of refs.
+   It asks for the token and registers `design-curation` at user scope, using `DC_PUBLIC_URL` from the environment or `deploy/server.env`. Check it with `claude mcp list`. `pnpm run uninstall-mcp` removes it and never touches your library.
 
-4. Register the MCP with Claude Code on the Mac (next section), and install the sign-in helper (see Sign-ins).
+To change the token, edit `DC_TOKEN` in the server's compose file and restart the container. Then sign in again in the browser, and run `pnpm run register-mcp` and `pnpm run signin-helper -- --set-token` again.
 
-To change the token: edit `DC_TOKEN` in CasaOS and restart the app. Then sign in again in the browser, run `pnpm run register-mcp` again, and run `pnpm run signin-helper -- --set-token`.
+### Environment variables
 
-## Registering the MCP (on any machine)
-
-Claude Code reaches the library over HTTP. On each machine where you want it (with Claude Code installed and this repo checked out), run:
-
-```bash
-pnpm run register-mcp
-```
-
-It asks for the token and registers `design-curation` for all your projects. The address is `DC_PUBLIC_URL` (from the environment or `deploy/server.env`), else the Tailscale address. Check it with `claude mcp list`. `pnpm run uninstall-mcp` removes it.
-
-## Daily use
-
-1. **Open the app** at one of the addresses above. Chrome only installs web apps from https or localhost, so for a window of its own use Chrome's menu → **Cast, save and share → Create shortcut…** with **Open as window** ticked.
-2. **Add refs** with **Add ref** in the header.
-3. **Analyse them.** In any Claude Code session, say **"analyse new refs"**. Claude reads each new ref, writes its breakdown and files it into a style family. The app updates while it works. New families show as *proposed* (◇) until you accept, rename or merge them on the family page.
-4. **Use them.** In any project, ask Claude for a ref by number, name or family. **Copy brief** on a ref's page copies the same markdown brief Claude gets. Motion Graphics refs also have **Style guide**, which is shaped for the HyperFrames `docs/style_guide.md` in `../Motion Graphics`. Over plain http some browsers won't copy; the brief then opens in a box, selected, for ⌘C.
-
-The **Queue** page lists refs that are still capturing, waiting for analysis, need a sign-in, or failed.
-
-## Importing
-
-Add ref takes:
-
-- files dropped onto the window: images (jpg, png, webp, gif, heic) and videos (mp4, mov, webm)
-- a pasted image or link
-- a link typed into the URL field
-
-You pick the category. It's pre-selected where the source makes it obvious: YouTube is Videography, whatships.com is Motion Graphics, a website is Web. An optional title and note go with the ref; your notes are never overwritten.
-
-What gets captured:
-
-- **Websites:** desktop and mobile screenshots, a full-page screenshot, a short scroll recording, the fonts and colours in use, and the page text.
-- **YouTube, Vimeo, X and Instagram videos:** the video (up to 1080p) and frames from it.
-- **Instagram, Pinterest, Dribbble and Behance posts:** the post's images.
-- **whatships.com videos:** the video and the original X post.
-- **Long videos** (over 90 s): the import form asks which part you like; detailed frames cover that part.
-
-Importing the same link or file twice asks whether to open the existing ref or add it anyway.
-
-### Changing a ref
-
-On a ref's page you can edit its title, category, tags, family and notes. Claude's next analysis keeps whatever you changed. To correct a breakdown ("in ref 12 the accent is actually #D16D59"), ask Claude. **Re-analyse** sends a ref back to the queue and keeps the old breakdown until the new one is saved. **Delete** moves the ref to `library/trash/`; nothing is deleted for good.
+| Variable | What it does |
+|---|---|
+| `DC_HOST` | Address to listen on (default `127.0.0.1`) |
+| `DC_TOKEN` | Required whenever the server listens beyond loopback |
+| `DC_PUBLIC_URL` | The address clients use, for signed media links in MCP output |
+| `DC_LIBRARY_DIR` | Where the library lives (default `./library`) |
+| `DC_PROFILE_DIR` | The Playwright profile captures use (default `./browser-profile`) |
+| `DC_YTDLP` | Path to yt-dlp |
 
 ## Sign-ins
 
-Some sites (Instagram, Pinterest and others) show posts only to signed-in visitors. Those refs show **Sign-in needed**. The server has no screen, so the sign-in happens on the Mac.
-
-Once, on the Mac:
+Some sites (Instagram, Pinterest and others) only show posts to signed-in visitors. Those refs show **Sign-in needed**. A headless server has no screen, so the sign-in happens on a Mac instead:
 
 ```bash
 pnpm run install-signin-helper
 ```
 
-This installs **Design Curation Sign-In** in `/Applications` and asks for the server address (Enter keeps the Tailscale one) and the token.
+This installs **Design Curation Sign-In** in `/Applications`, which handles the app's "Sign in on your Mac" links. It asks for the server address and the token. Click **Sign in on your Mac** on the ref, sign in yourself in the window that opens, then close it. The helper uploads that site's cookies to the server and the capture runs again. Design Curation never sees or stores your passwords. `pnpm run install-signin-helper -- --remove` uninstalls it.
 
-Then click **Sign in on your Mac** on the ref. A browser window opens at the post. Sign in yourself, then close the window. The helper sends that site's cookies to the server, a notification says so, and the capture runs again. Design Curation never sees or stores your passwords. The helper's log is `~/Library/Logs/Design Curation/signin.log`.
+If a capture still fails, the ref is kept with its link. Drop a screenshot or the file onto it, or click **Retry capture**.
 
-If a capture still fails (a deleted post, a site that keeps its login outside cookies, a site that can't be read), the ref is kept with its link. Drop a screenshot or the file onto it, or click **Retry capture**.
+## Chrome extension
 
-## Maintenance
+The extension in `extension/` saves pages, links, images, videos, snapshots of an area, and recordings of an area straight to the server. Build it with `pnpm run build:extension` and load `extension/dist/` unpacked at `chrome://extensions`. [extension/README.md](extension/README.md) has the setup and a manual test checklist.
 
-| Command | When |
+## Commands
+
+| Command | What it does |
 |---|---|
-| `pnpm run deploy` | After changing the code, or to pick up a newer yt-dlp. Rebuilds the image on the server and recreates the container |
-| `pnpm run register-mcp` | On a new machine, or after changing the token |
-| `pnpm run signin-helper -- --set-token` | After changing the token or the server address |
-| `pnpm run reindex` | You edited `ref.md` files by hand and search looks out of date. The server also reindexes when it starts |
-| `pnpm run uninstall-mcp` | Remove the MCP server from Claude Code. Your library is untouched |
-| `pnpm test` | Run the tests |
-| `pnpm run test:smoke` | Try real captures (needs the network). On the server: `ssh my-server docker exec -e DC_PROFILE_DIR=/tmp/smoke-profile design-curation node node_modules/vitest/vitest.mjs run --project smoke --configLoader runner` |
+| `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637 |
+| `pnpm run dev:web` | Vite dev server on 4638, proxying the API to 4637 |
+| `pnpm run mcp` | Runs the stdio MCP server directly |
+| `pnpm run build:extension` | Builds the Chrome extension to `extension/dist/` |
+| `pnpm test` | Unit and web tests (vitest) |
+| `pnpm run test:smoke` | Real captures against live sites, and the extension end to end in headless Chromium (needs the network, slow) |
+| `pnpm run reindex` | Rebuilds `library/index.sqlite` from the `ref.md` files |
+| `pnpm run deploy` | Builds and (re)installs the app on the server in `deploy/server.env` |
+| `pnpm run migrate-library` | Copies the local `library/` to the server |
+| `pnpm run register-mcp` | Registers the server's MCP with Claude Code |
+| `pnpm run uninstall-mcp` | Removes the MCP registration |
 
-Server logs: `ssh my-server docker logs design-curation`.
+## Project layout
 
-## Local development
+- `src/server/`: the HTTP app and API (Hono)
+- `src/mcp/`: the MCP server (stdio for local use, HTTP at `/mcp` on the server)
+- `src/capture/`: capture strategies (Playwright, ffmpeg, yt-dlp)
+- `src/core/`: refs, families, the index, and the analysis guide and templates in `src/core/guide/`
+- `web/`: the React web app
+- `extension/`: the Chrome extension
+- `scripts/`: setup, deploy, migration, MCP registration and the sign-in helper
+- `deploy/`: the compose template and the example server settings
+- `tests/`: vitest suites (node, web, smoke)
 
-`pnpm install && pnpm run setup` checks ffmpeg, ffprobe and yt-dlp (`brew install ffmpeg yt-dlp`), installs Playwright's Chromium, creates `library/` and builds the app. `pnpm run server` then serves it on http://127.0.0.1:4637 with auth off (loopback, no token). `pnpm run dev:web` runs Vite on 4638 against it.
+## Contributing
+
+Issues and pull requests are welcome. Before you open a PR, run `pnpm test` and `npx tsc -p .`. The code style:
+
+- Node 24 strips the types at runtime, so imports use explicit `.ts` extensions, and the code avoids enums, namespaces and parameter properties.
+- Read paths through `paths()` in `src/core/config.ts` at call time, never at import time.
+- Analysis is written only through the MCP. The app itself never calls a model.
+
+[CLAUDE.md](CLAUDE.md) has the rules Claude Code follows in this repo.
+
+## License
+
+[MIT](LICENSE)

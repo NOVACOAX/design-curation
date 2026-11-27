@@ -77,7 +77,7 @@ test('applyAnalysis respects locked_fields', () => {
 
 test('applyAnalysis writes every unlocked field and keeps locked ones, including section locks', () => {
   const fm = {
-    ...minimalRef({ category: 'web', title: 'the user title' }),
+    ...minimalRef({ category: 'web', title: 'My title' }),
     idea: 'user idea',
     palette: [{ hex: '#111111', role: 'mine', confidence: 'measured' as const }],
     sections: { layout: ['user layout'], motion: ['user motion'], stale: ['old'] },
@@ -86,7 +86,7 @@ test('applyAnalysis writes every unlocked field and keeps locked ones, including
   };
   const a = webAnalysis({ title: 'AI title', analysis_notes: 'note' });
   const out = applyAnalysis(fm, a, 'dither-mono');
-  expect(out.title).toBe('the user title');
+  expect(out.title).toBe('My title');
   expect(out.palette).toEqual(fm.palette);
   expect(out.idea).toBe(a.idea);
   expect(out.family).toBe('dither-mono');
@@ -176,7 +176,7 @@ test('saveAnalysis ignores the family choice when family is locked and creates n
   expect(await listFamilies()).toHaveLength(0);
 });
 
-test('saveAnalysis keeps the user edits made after a first analysis and stores the previous analysis', async () => {
+test('saveAnalysis keeps edits made after a first analysis and stores the previous analysis', async () => {
   const fam = await proposeFamily({ name: 'Dither Mono', idea: 'i', traits: ['t'], how_to_apply: ['h'] });
   const ref = await createRef({ category: 'web', title: 'Stillpage', source: { kind: 'link', platform: 'website', url: 'https://x.test/' } });
   await saveAnalysis(ref.fm.id, webAnalysis({ family: { slug: fam.slug } }));

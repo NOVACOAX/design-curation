@@ -1,4 +1,4 @@
-# Design Curation on CasaOS (my-server).
+# Design Curation on CasaOS (or plain `docker compose`; the x-casaos block is ignored there).
 # `pnpm run deploy` fills in the token and public URL placeholders below and writes the result to
 # /DATA/AppData/design-curation/docker-compose.yml (mode 600). Don't commit a filled copy.
 name: design-curation
@@ -40,7 +40,7 @@ x-casaos:
     en_us: Private library of design references
   description:
     en_us: Imports design references, captures their media, and serves them to Claude Code over MCP.
-  icon: http://192.168.1.50:4637/icons/icon-512.png
+  icon: http://192.168.1.50:4637/icons/icon-512.png   # your server's LAN address
   port_map: "4637"
   scheme: http
   index: /

@@ -15,12 +15,12 @@ Saves pages, links, images, videos, snapshots of an area and recordings of an ar
 
 Until the address and token are saved, every action opens the settings page. Open it from the extension's card (**Details → Extension options**) or by right-clicking the toolbar button → **Options**.
 
-- **Server address.** Any of the server's addresses works:
-  - At home: `http://design.home`
-  - On the LAN: `http://192.168.1.50:4637`
-  - Over Tailscale: `http://my-server.example-tailnet.ts.net:4637`
-- **Token.** This is the server's `DC_TOKEN`, the same token the MCP and the sign-in helper use. The first `pnpm run deploy` printed it for your password manager. It is also in the server's compose file (mode 600), and you can read it with `ssh my-server grep DC_TOKEN /DATA/AppData/design-curation/docker-compose.yml`.
-  - The token is kept only in `chrome.storage.local` on this Mac. It is never synced.
+- **Server address.** Any of the server's addresses works, for example:
+  - a local DNS name: `http://design.home`
+  - the LAN address: `http://192.168.1.50:4637`
+  - a Tailscale address: `http://my-server.example-tailnet.ts.net:4637`
+- **Token.** This is the server's `DC_TOKEN`, the same token the MCP and the sign-in helper use. The first `pnpm run deploy` printed it for your password manager. It is also in the server's compose file (mode 600), and you can read it with `ssh <server> grep DC_TOKEN <DC_REMOTE_DIR>/docker-compose.yml`.
+  - The token is kept only in `chrome.storage.local` on this computer. It is never synced.
 
 **Save** checks the connection and shows "Connected · N refs", or the error.
 
@@ -60,7 +60,7 @@ Run this in your own Chrome on the Mac before calling a change to capture or rec
 11. Right-click an SVG image: it is saved as a PNG.
 12. On a recognised site (for example a Dribbble shot with an mp4), right-click the video. The panel defaults to Save page link and offers Save this file.
 13. Type a note, then trigger an image whose bytes can't be fetched (it falls back to a snapshot) or **Record it**. The note and category carry into the new panel.
-14. On the settings page, `http://design.home`, the LAN address and the Tailscale address each show "Connected · N refs".
+14. On the settings page, each of the server's addresses shows "Connected · N refs".
 15. At 125% page zoom, record an area. The clip matches the box.
 16. While recording in one tab, start Record area in another. The recording tab comes to the front with "Already recording in another tab."
 17. Do one save, wait 6+ minutes without touching the extension, then record 5 s of a silent animated page: the clip plays smoothly (not a frozen frame).

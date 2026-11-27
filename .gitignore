@@ -9,3 +9,7 @@ extension/dist/
 .serena/
 deploy/server.env
 deploy/docker-compose.filled.yml
+
+# Not published
+docs/superpowers/
+.impeccable/

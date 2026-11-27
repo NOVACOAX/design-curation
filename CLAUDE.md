@@ -1,9 +1,8 @@
 # Design Curation
 
-A private library of design references in six categories (Web, App, Photography, Videography, Graphic, Motion Graphics). It runs as an always-on CasaOS app on the user's home server, `my-server`. The user imports refs in the web app, the server captures their media, and Claude Code analyses them through the `design-curation` MCP at `/mcp`. Any Claude Code project on a machine where the MCP is registered can then search and read the refs.
+A self-hosted library of design references in six categories (Web, App, Photography, Videography, Graphic, Motion Graphics). It runs locally on loopback, or as an always-on Docker app on a home server (the deploy script targets CasaOS). The user imports refs in the web app or the Chrome extension, the server captures their media, and Claude Code analyses them through the `design-curation` MCP at `/mcp`. Any Claude Code project on a machine where the MCP is registered can then search and read the refs.
 
-- Specs: `docs/superpowers/specs/2026-11-13-design-curation-design.md` (the app) and `docs/superpowers/specs/2026-11-18-home-server-design.md` (the server move). Read them before changing behaviour.
-- Plans: `docs/superpowers/plans/2026-11-13-design-curation.md` and `docs/superpowers/plans/2026-11-18-home-server.md`. Status of the move: `docs/superpowers/plans/2026-11-18-home-server-status.md`.
+- Design notes, if present, live in `docs/superpowers/` (git-ignored, not published). Read them before changing behaviour.
 - Analysis rules: `src/core/guide/analysis-guide.md`, plus a template per category in `src/core/guide/templates/`.
 
 ## Commands
@@ -29,7 +28,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 
 ## Where things live
 
-- **On the server:** `/DATA/AppData/design-curation/`, mounted at `/data` in the container: `library/`, `browser-profile/`, `src/` (the rsync'd repo the image is built from) and `docker-compose.yml` (mode 600, holds the token). At home `http://design.home` (Pi-hole local DNS record, plus Nginx Proxy Manager proxy host 24 → 192.168.1.50:4637), LAN `http://192.168.1.50:4637`, Tailscale `http://my-server.example-tailnet.ts.net:4637`, SSH host `my-server`.
+- **On the server:** `DC_REMOTE_DIR` from `deploy/server.env` (the compose template mounts `/DATA/AppData/design-curation/`), mounted at `/data` in the container: `library/`, `browser-profile/`, `src/` (the rsync'd repo the image is built from) and `docker-compose.yml` (mode 600, holds the token). The SSH host and the server's LAN and public addresses are in `deploy/server.env`.
 - **Image:** `Dockerfile`, built on the server as `design-curation:local`; container `design-curation`. CasaOS compose template: `deploy/casaos/docker-compose.yml`. Deploy settings: `deploy/server.env` (git-ignored; see `deploy/server.env.example`).
 - `library/` (override with `DC_LIBRARY_DIR`): `refs/NNNN-slug/ref.md` plus `source/`, `capture/`, `frames/`, `thumb.webp`; `families/*.md`; `trash/`; `index.sqlite` (derived, rebuildable).
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile captures use. No passwords are stored anywhere.
@@ -39,7 +38,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 
 ## Rules
 
-- The server is always on (CasaOS restarts it). The env names are `DC_HOST`, `DC_TOKEN`, `DC_PUBLIC_URL`, `DC_LIBRARY_DIR`, `DC_PROFILE_DIR` and `DC_YTDLP`.
+- On a server, the container restarts unless stopped. The env names are `DC_HOST`, `DC_TOKEN`, `DC_PUBLIC_URL`, `DC_LIBRARY_DIR`, `DC_PROFILE_DIR` and `DC_YTDLP`.
 - **`DC_TOKEN` is required off loopback.** The server refuses to listen beyond `127.0.0.1`/`localhost`/`::1` without it. The browser uses the `dc_session` cookie, while the MCP and the sign-in helper send `Authorization: Bearer`. Media links in MCP output are signed and last 7 days. `/healthz`, `/login`, the manifest and `/icons/*` are open.
 - **Analysis is written only through the MCP** (`save_analysis`, `update_ref`). The app never analyses and never calls an Anthropic API.
 - `ref.md` front matter is the source of truth; the body is regenerated from it on every save.
