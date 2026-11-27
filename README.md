@@ -10,6 +10,24 @@ You save references (websites, app screens, photos, videos, graphics, motion pie
 - **No AI calls from the app:** the app captures media and stores what you give it. All analysis is done by your own Claude Code session through the MCP.
 - **Nothing is hard-deleted:** deleting a ref moves it to `library/trash/`.
 
+![The library: refs as cards, filtered by category and style family](docs/screenshots/library.webp)
+
+## Screenshots
+
+**A ref after Claude analysed it.** You see the captured screenshots (desktop, tablet, mobile, full page and the scroll video), the measured palette and type, and a breakdown of layout, components, motion and responsive behaviour.
+
+![A web ref's detail page with palette, type, layout and motion breakdown](docs/screenshots/ref-detail.webp)
+
+**A style family.** It shows the traits its refs share, how to apply them, and every member.
+
+![The Swiss modernist family page with traits, how to apply and members](docs/screenshots/family.webp)
+
+**Adding a ref.** Drop files, paste an image, or give a link.
+
+![The Add a ref dialog](docs/screenshots/add-ref.webp)
+
+<sub>The refs in these screenshots are demo pages and posters made for this README.</sub>
+
 ## How it works
 
 ```
