@@ -4,8 +4,11 @@
   border: var(--rule);
   padding: 12px 14px 14px;
   display: grid;
+  /* minmax(0, 1fr): a long unbroken title must not widen the column past the panel; it ellipsizes instead. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
+.panel > * { min-width: 0; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .panel-title { font-family: var(--font-serif); font-size: 20px; font-weight: 400; margin: 0; }
 .close {
@@ -19,7 +22,7 @@
 .page { border: var(--rule-soft); background: var(--card); padding: 8px 10px; }
 .page-title { margin: 0 0 4px; font-size: var(--text-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.form { display: grid; gap: 10px; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .chips, .choice { display: flex; gap: 4px; }
 .choice[hidden], .form[hidden], .done[hidden], .progress[hidden] { display: none; }
 .chip, .option {
