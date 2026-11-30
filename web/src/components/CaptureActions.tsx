@@ -10,21 +10,21 @@ type ActionProps = {
   onDone?: () => void;
 };
 
-/** Where to send the user for a sign-in: the Mac helper handles this link (`pnpm run install-signin-helper`). */
+/** Where to send the user for a sign-in: the sign-in helper handles this link (`pnpm run install-signin-helper`, or install-local). */
 export const signInLink = (id: number): string => `design-curation-signin://ref/${id}`;
 
 /**
- * "Sign in on your Mac": opens the ref in the Design Curation Sign-In helper, which uploads the site's
- * cookies to the server when its window closes. On a machine without the helper, nothing opens.
+ * "Sign in": opens the ref in the Design Curation Sign-In helper on this computer, which uploads the site's
+ * cookies to the library when its window closes. On a computer without the helper, nothing opens.
  */
 export function SignInAction({ id }: { id: number }) {
   return (
     <div className="capture-action">
       <a className="button button--ink" href={signInLink(id)}>
-        Sign in on your Mac
+        Sign in
       </a>
       <p className="capture-action__note">
-        Sign-in happens on your Mac with the Design Curation Sign-In helper. Log in, close the window, and the capture runs again.
+        Opens the site in a sign-in window (the Design Curation Sign-In helper). Log in, close the window, and the capture runs again.
       </p>
     </div>
   );

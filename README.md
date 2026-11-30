@@ -12,6 +12,20 @@ You save references (websites, app screens, photos, videos, graphics, motion pie
 
 ![The library: refs as cards, filtered by category and style family](docs/screenshots/library.webp)
 
+## Install it
+
+Open [Claude Code](https://claude.com/claude-code) and say:
+
+> install and set this up: https://github.com/NOVACOAX/design-curation
+
+Claude installs what's missing (Node, pnpm, ffmpeg, yt-dlp), installs the library, and walks you through the few clicks it can't do for you: installing the app from your browser, and, on a Mac without Homebrew, typing your password once. After that, Design Curation is an app on your computer. Opening it starts the library, and closing it stops the library 2 minutes later.
+
+The steps Claude follows are in [INSTALL.md](INSTALL.md), so you can also follow them by hand.
+
+- **macOS:** supported and tested.
+- **Windows 10 / 11:** supported, but **not tested yet**. If something doesn't work, please [open an issue](https://github.com/NOVACOAX/design-curation/issues). Feedback and pull requests are very welcome.
+- **Linux, or an always-on home server:** use Docker. See [Self-hosting on a home server](#self-hosting-on-a-home-server).
+
 ## Screenshots
 
 **A ref after Claude analysed it.** You see the captured screenshots (desktop, tablet, mobile, full page and the scroll video), the measured palette and type, and a breakdown of layout, components, motion and responsive behaviour.
@@ -37,36 +51,40 @@ You save references (websites, app screens, photos, videos, graphics, motion pie
  Claude Code ◀── MCP at /mcp ──────┘  list_pending, get_ref_for_analysis, save_analysis, search_refs, …
 ```
 
-The server can run on your own machine (loopback, no auth) or on an always-on home server in Docker (token auth). The repo has a deploy script for a [CasaOS](https://casaos.io) host, but the compose file works with plain `docker compose` too.
+The server runs in one of two ways:
+- **On your own computer**, the default from [Install it](#install-it): loopback only, no auth. It runs only while the app is open.
+- **On an always-on home server** in Docker, with token auth. The repo has a deploy script for a [CasaOS](https://casaos.io) host, but the compose file works with plain `docker compose` too.
 
 ## Requirements
 
 - Node 24 or later (it runs the TypeScript directly, so there is no backend build) and pnpm
-- ffmpeg, ffprobe and yt-dlp on the machine that captures (`brew install ffmpeg yt-dlp` on macOS). The Docker image ships with them
+- ffmpeg, ffprobe and yt-dlp on the machine that captures (`brew install ffmpeg yt-dlp` on macOS, `winget install Gyan.FFmpeg yt-dlp.yt-dlp` on Windows). The Docker image ships with them
+- Chrome, Edge or Brave, to install the app
 - Claude Code, to analyse and search refs
-- macOS for the optional sign-in helper. Everything else is cross-platform
 
-## Quick start (local)
+[INSTALL.md](INSTALL.md) installs all of these.
 
-```bash
-pnpm install && pnpm run setup
-```
+## Manual setup (developers)
 
-`setup` checks for ffmpeg, ffprobe and yt-dlp, installs Playwright's Chromium, creates `library/` and builds the web app.
+If you'd rather skip the guided install:
 
 ```bash
-pnpm run server
+pnpm install && pnpm run install-local
 ```
 
-This serves the app and API on http://127.0.0.1:4637. On loopback, auth is off and no token is needed.
+`install-local` does everything the guided install does once the tools are in place:
+- checks for ffmpeg, ffprobe and yt-dlp
+- installs Playwright's Chromium and creates `library/`
+- builds the web app
+- installs the **Design Curation Starter** (a `design-curation-start://` link handler that starts the server) and the sign-in helper
+- registers the stdio MCP server with Claude Code at user scope
+- starts the server and opens the app in your browser
 
-To use the library from Claude Code, register the local MCP server:
+`pnpm run install-local --check` reports what's in place, and `--remove` undoes it all except your library.
 
-```bash
-claude mcp add --transport http --scope user design-curation http://127.0.0.1:4637/mcp
-```
+**How opening the app starts the library:** the app's service worker keeps the interface cached. When the app opens and finds no server, it follows a `design-curation-start://` link, and the starter runs `scripts/start.ts`. That script starts the server with `DC_AUTO_STOP=1`, so it stops once no window has been open and nothing has been capturing for 2 minutes. The local MCP server starts the library the same way whenever Claude calls one of its tools.
 
-Then say **"analyse new refs"** in any Claude Code session.
+For development, `pnpm run server` runs the server in the foreground until you stop it, on http://127.0.0.1:4637 with auth off. `pnpm run dev:web` runs Vite on 4638 against it.
 
 ## Daily use
 
@@ -142,16 +160,19 @@ To change the token, edit `DC_TOKEN` in the server's compose file and restart th
 | `DC_LIBRARY_DIR` | Where the library lives (default `./library`) |
 | `DC_PROFILE_DIR` | The Playwright profile captures use (default `./browser-profile`) |
 | `DC_YTDLP` | Path to yt-dlp |
+| `DC_AUTO_STOP` | `1` stops the server once no window has been open and nothing has been capturing for 2 minutes (`pnpm run start` and the starter set it) |
 
 ## Sign-ins
 
-Some sites (Instagram, Pinterest and others) only show posts to signed-in visitors. Those refs show **Sign-in needed**. A headless server has no screen, so the sign-in happens on a Mac instead:
+Some sites (Instagram, Pinterest and others) only show posts to signed-in visitors. Those refs show **Sign-in needed**. Click **Sign in** on the ref, log in to the site in the window that opens, then close it. The sign-in helper sends that site's cookies to the library, and the capture runs again. Design Curation never sees or stores your passwords.
+
+The local install sets the helper up for you. For a home server, which has no screen, install it on your Mac and point it at the server:
 
 ```bash
 pnpm run install-signin-helper
 ```
 
-This installs **Design Curation Sign-In** in `/Applications`, which handles the app's "Sign in on your Mac" links. It asks for the server address and the token. Click **Sign in on your Mac** on the ref, sign in yourself in the window that opens, then close it. The helper uploads that site's cookies to the server and the capture runs again. Design Curation never sees or stores your passwords. `pnpm run install-signin-helper -- --remove` uninstalls it.
+This installs **Design Curation Sign-In** in `/Applications` and asks for the server address and the token. `pnpm run install-signin-helper -- --remove` uninstalls it.
 
 If a capture still fails, the ref is kept with its link. Drop a screenshot or the file onto it, or click **Retry capture**.
 
@@ -163,9 +184,11 @@ The extension in `extension/` saves pages, links, images, videos, snapshots of a
 
 | Command | What it does |
 |---|---|
-| `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637 |
+| `pnpm run install-local` | Installs the library on this computer (macOS; Windows untested): app build, starter, sign-in helper, MCP. `--check` reports, `--remove` undoes |
+| `pnpm run start` | Starts the server if it isn't running, with auto-stop on. `--open` also opens the app |
+| `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637 until stopped |
 | `pnpm run dev:web` | Vite dev server on 4638, proxying the API to 4637 |
-| `pnpm run mcp` | Runs the stdio MCP server directly |
+| `pnpm run mcp` | Runs the stdio MCP server directly (it starts the local server when a tool needs it) |
 | `pnpm run build:extension` | Builds the Chrome extension to `extension/dist/` |
 | `pnpm test` | Unit and web tests (vitest) |
 | `pnpm run test:smoke` | Real captures against live sites, and the extension end to end in headless Chromium (needs the network, slow) |
@@ -189,7 +212,9 @@ The extension in `extension/` saves pages, links, images, videos, snapshots of a
 
 ## Contributing
 
-Issues and pull requests are welcome. Before you open a PR, run `pnpm test` and `npx tsc -p .`. The code style:
+Issues and pull requests are welcome. **Windows testers are especially wanted:** the Windows install path (`scripts/platform.ts`, `scripts/starter.ts`, the registry and VBScript handlers) hasn't been run on a real Windows machine yet. Reports from trying [INSTALL.md](INSTALL.md) there help a lot, even when everything works.
+
+Before you open a PR, run `pnpm test` and `npx tsc -p .`. The code style:
 
 - Node 24 strips the types at runtime, so imports use explicit `.ts` extensions, and the code avoids enums, namespaces and parameter properties.
 - Read paths through `paths()` in `src/core/config.ts` at call time, never at import time.

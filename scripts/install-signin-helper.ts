@@ -1,41 +1,49 @@
-// Installs "/Applications/Design Curation Sign-In.app", an AppleScript applet that receives
-// design-curation-signin:// links (macOS delivers them as an Apple Event, which a shell script can't read)
-// and runs scripts/signin-helper.ts with the link, in the background.
+// Installs what opens design-curation-signin:// links (the app's "Sign in" button) and runs
+// scripts/signin-helper.ts with the link, in the background.
+//   macOS: "/Applications/Design Curation Sign-In.app", an AppleScript applet (links arrive as an Apple Event,
+//          which a shell script can't read).
+//   Windows: a per-user registry entry and a hidden VBScript (new, and not yet tested on a real Windows machine).
 //
 // Run: pnpm run install-signin-helper            (again after moving the repo or changing Node)
-//      pnpm run install-signin-helper --remove   (moves the app to the Trash; the config and profile stay)
+//      pnpm run install-signin-helper --remove   (removes it; the config and profile stay)
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { REPO_ROOT } from '../src/core/config.ts';
+import {
+  appDirs, appleString, appletStaging, installApplet, registerSchemeCalls, removeApplet, unregisterSchemeCall, vbsLauncher,
+} from './platform.ts';
 import type { Exec } from './setup.ts';
 import { shQuote } from './shell.ts';
+import { CONFIG_FILE, SCHEME, promptConfig, readConfig } from './signin-helper.ts';
 
 export { shQuote };
-import { CONFIG_FILE, SCHEME, promptConfig, readConfig } from './signin-helper.ts';
 
 export const HELPER_ID = 'local.design-curation.signin';
 export const HELPER_NAME = 'Design Curation Sign-In';
-const LSREGISTER =
-  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
 export interface HelperPaths {
   app: string;
+  /** Windows only: the script the registry entry runs. */
+  vbs: string;
   log: string;
   trash: string;
 }
 
-export function helperPaths(home: string = os.homedir(), appsDir = '/Applications'): HelperPaths {
+export function helperPaths(home: string = os.homedir(), appsDir = '/Applications', platform: NodeJS.Platform = process.platform): HelperPaths {
+  if (platform === 'win32') {
+    const dirs = appDirs('win32', process.env, home);
+    return { app: '', vbs: path.win32.join(dirs.support, 'signin.vbs'), log: path.win32.join(dirs.logs, 'signin.log'), trash: '' };
+  }
   return {
     app: path.join(appsDir, `${HELPER_NAME}.app`),
+    vbs: '',
     log: path.join(home, 'Library', 'Logs', 'Design Curation', 'signin.log'),
     trash: path.join(home, '.Trash'),
   };
 }
-
-const appleString = (text: string): string => `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 
 /**
  * The applet's AppleScript. The helper runs in the background (`&`, output to the log), so the applet
@@ -50,86 +58,52 @@ export function appletSource({ node, repo, log }: { node: string; repo: string; 
     'end open location',
     '',
     'on run',
-    `\tdisplay dialog ${appleString('Design Curation opens this app when you click "Sign in on your Mac" on a ref that needs a sign-in. There is nothing to do here.')} buttons {"OK"} default button 1 with title ${appleString(HELPER_NAME)}`,
+    `\tdisplay dialog ${appleString('Design Curation opens this app when you click "Sign in" on a ref that needs a sign-in. There is nothing to do here.')} buttons {"OK"} default button 1 with title ${appleString(HELPER_NAME)}`,
     'end run',
     '',
   ].join('\n');
 }
 
-/** Where the applet is built before it's swapped in. osacompile picks the output type from the extension. */
-export const stagingPath = (paths: HelperPaths): string =>
-  path.join(path.dirname(paths.app), `.${HELPER_NAME}.staging.app`);
+/** Where the applet is built before it's swapped in. */
+export const stagingPath = (paths: HelperPaths): string => appletStaging(paths.app);
 
-const exists = (file: string): Promise<boolean> => fs.access(file).then(() => true, () => false);
-
-async function bundleId(app: string): Promise<string | null> {
-  try {
-    const xml = await fs.readFile(path.join(app, 'Contents', 'Info.plist'), 'utf8');
-    return /<key>CFBundleIdentifier<\/key>\s*<string>([^<]*)<\/string>/.exec(xml)?.[1] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-const quiet = async (exec: Exec, cmd: string, args: string[]): Promise<void> => {
-  await exec(cmd, args).catch(() => undefined);
-};
-
-export async function installHelper({ paths, node, repo, exec }: {
-  paths: HelperPaths; node: string; repo: string; exec: Exec;
+export async function installHelper({ paths, node, repo, exec, env = process.env, platform = process.platform }: {
+  paths: HelperPaths; node: string; repo: string; exec: Exec; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform;
 }): Promise<void> {
-  if ((await exists(paths.app)) && (await bundleId(paths.app)) !== HELPER_ID) {
-    throw new Error(`${paths.app} exists and is not the Design Curation Sign-In helper; move it away first.`);
+  if (platform === 'win32') {
+    await fs.mkdir(path.win32.dirname(paths.log), { recursive: true });
+    await fs.mkdir(path.win32.dirname(paths.vbs), { recursive: true });
+    const script = path.win32.join(repo, 'scripts', 'signin-helper.ts');
+    await fs.writeFile(paths.vbs, vbsLauncher({ node, script, env, log: paths.log, passLink: true }));
+    for (const args of registerSchemeCalls({ scheme: SCHEME, label: HELPER_NAME, vbs: paths.vbs })) await exec('reg', args);
+    return;
   }
   await fs.mkdir(path.dirname(paths.log), { recursive: true });
-
-  // Built beside the target, then swapped in, so a failure never leaves half an app.
-  const staging = stagingPath(paths);
-  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-signin-applet-'));
-  try {
-    await fs.rm(staging, { recursive: true, force: true });
-    const source = path.join(scratch, 'helper.applescript');
-    await fs.writeFile(source, appletSource({ node, repo, log: paths.log }));
-    await exec('osacompile', ['-o', staging, source]);
-
-    const plist = path.join(staging, 'Contents', 'Info.plist');
-    const urlTypes = [{ CFBundleURLName: HELPER_NAME, CFBundleURLSchemes: [SCHEME] }];
-    await exec('plutil', ['-replace', 'CFBundleIdentifier', '-string', HELPER_ID, plist]);
-    await exec('plutil', ['-replace', 'CFBundleURLTypes', '-json', JSON.stringify(urlTypes), plist]);
-    await exec('plutil', ['-replace', 'LSUIElement', '-bool', 'YES', plist]);
-    // Editing Info.plist breaks osacompile's signature; an ad-hoc one keeps Launch Services happy.
-    await quiet(exec, 'codesign', ['--force', '--sign', '-', staging]);
-
-    await fs.rm(paths.app, { recursive: true, force: true });
-    await fs.rename(staging, paths.app);
-  } finally {
-    await fs.rm(staging, { recursive: true, force: true });
-    await fs.rm(scratch, { recursive: true, force: true });
-  }
-  await quiet(exec, LSREGISTER, ['-f', paths.app]);
+  await installApplet({ app: paths.app, id: HELPER_ID, name: HELPER_NAME, scheme: SCHEME, source: appletSource({ node, repo, log: paths.log }) }, exec);
 }
 
-/** Moves the helper to the Trash. Resolves false when there was no helper to remove. */
-export async function removeHelper({ paths, exec }: { paths: HelperPaths; exec: Exec }): Promise<boolean> {
-  if ((await bundleId(paths.app)) !== HELPER_ID) return false;
-  await quiet(exec, LSREGISTER, ['-u', paths.app]);
-  await fs.mkdir(paths.trash, { recursive: true });
-  let target = path.join(paths.trash, path.basename(paths.app));
-  if (await exists(target)) target = path.join(paths.trash, `${HELPER_NAME} ${Date.now()}.app`);
-  await fs.rename(paths.app, target);
-  return true;
+/** Removes the helper (macOS: to the Trash). Resolves false when there was no helper to remove. */
+export async function removeHelper({ paths, exec, platform = process.platform }: { paths: HelperPaths; exec: Exec; platform?: NodeJS.Platform }): Promise<boolean> {
+  if (platform === 'win32') {
+    const removed = await exec('reg', unregisterSchemeCall(SCHEME)).then(() => true, () => false);
+    await fs.rm(paths.vbs, { force: true });
+    return removed;
+  }
+  return removeApplet({ app: paths.app, id: HELPER_ID }, exec, paths.trash);
 }
 
 async function main(): Promise<void> {
   const execFileAsync = promisify(execFile);
+  // `reg` is a real program; it gets its arguments as they are.
   const exec: Exec = (cmd, args) => execFileAsync(cmd, args, { encoding: 'utf8' });
   const paths = helperPaths();
+  const where = process.platform === 'win32' ? `the ${SCHEME}:// link handler` : paths.app;
   try {
     if (process.argv.includes('--remove')) {
       const removed = await removeHelper({ paths, exec });
       console.log(removed
-        ? `Moved ${paths.app} to the Trash. The config (${CONFIG_FILE}) and the sign-in profile stay.`
-        : `No Design Curation Sign-In helper at ${paths.app}.`);
+        ? `Removed ${where}. The config (${CONFIG_FILE}) and the sign-in profile stay.`
+        : `No Design Curation Sign-In helper was installed.`);
       return;
     }
     await installHelper({ paths, node: process.execPath, repo: REPO_ROOT, exec });
@@ -137,8 +111,8 @@ async function main(): Promise<void> {
     console.error((error as Error).message);
     process.exit(1);
   }
-  console.log(`✓ ${paths.app}
-  It opens ${SCHEME}:// links from the app's "Sign in on your Mac" button.
+  console.log(`✓ ${where}
+  It opens ${SCHEME}:// links from the app's "Sign in" button.
   Log: ${paths.log}`);
   if (!(await readConfig().then(() => true, () => false))) {
     console.log('\nNo server and token saved yet.');

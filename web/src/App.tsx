@@ -6,6 +6,7 @@ import type { Counts, FamilyWithMembers, LibraryEvent } from './api.ts';
 import { AddRefModal, readClipboard } from './components/AddRefModal.tsx';
 import type { ImportSeed } from './components/AddRefModal.tsx';
 import { Header } from './components/Header.tsx';
+import { InstallBanner } from './components/InstallBanner.tsx';
 import { ServerDown } from './components/ServerDown.tsx';
 import { FamilyPage } from './pages/FamilyPage.tsx';
 import { LibraryPage } from './pages/LibraryPage.tsx';
@@ -177,6 +178,7 @@ function Shell() {
     <div className="app">
       {lost && <p className="offline-bar" role="status">Server unreachable — retrying</p>}
       <a className="skip-link" href="#content">Skip to refs</a>
+      <InstallBanner />
       <Header refs={counts.total} families={families.length} awaiting={counts.pending} onAdd={() => openImport({})} />
       <div id="content" tabIndex={-1}>
         <Routes>

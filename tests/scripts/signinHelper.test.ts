@@ -110,6 +110,18 @@ test('runSignIn posts cookies for both hosts', async () => {
   expect(d.notify).toHaveBeenCalledWith('Signed in: 2 cookies sent; the capture is running again.');
 });
 
+test('a server on this computer needs no token, and gets no Authorization header', async () => {
+  const f = path.join(tmp, 'local.json');
+  await writeConfig({ server: 'http://127.0.0.1:4637', token: '' }, f);
+  expect(await readConfig(f)).toEqual({ server: 'http://127.0.0.1:4637', token: '' });
+  await expect(writeConfig({ server: 'http://server.test:4637', token: '' }, f)).rejects.toThrow(/token must not be empty/);
+
+  const { d, fetchMock } = deps({ cfg: { server: 'http://127.0.0.1:4637', token: '' } });
+  await runSignIn(7, d);
+  expect(fetchMock).toHaveBeenCalled();
+  for (const [, init] of fetchMock.mock.calls) expect(new Headers(init?.headers).has('authorization')).toBe(false);
+});
+
 test('runSignIn reports a rejected token', async () => {
   const { d } = deps({ routes: { 'GET /api/refs/7': () => json({ error: 'Wrong token' }, 401) } });
   await runSignIn(7, d);
@@ -237,7 +249,19 @@ test('installHelper compiles the applet, registers the scheme and the app', asyn
 test('installHelper refuses to replace an app that is not the helper', async () => {
   await fs.mkdir(path.join(p.app, 'Contents'), { recursive: true });
   await fs.writeFile(path.join(p.app, 'Contents', 'Info.plist'), '<key>CFBundleIdentifier</key><string>com.other</string>');
-  await expect(installHelper({ paths: p, node: '/n', repo: '/r', exec })).rejects.toThrow(/not the Design Curation Sign-In helper/);
+  await expect(installHelper({ paths: p, node: '/n', repo: '/r', exec })).rejects.toThrow(/not the Design Curation Sign-In app/);
+});
+
+test('on Windows, installHelper registers the sign-in scheme with a launcher that passes the link', async () => {
+  const win: HelperPaths = { app: '', vbs: path.join(tmp, 'w', 'signin.vbs'), log: path.join(tmp, 'w', 'signin.log'), trash: '' };
+  await installHelper({ paths: win, node: 'C:\\node\\node.exe', repo: 'C:\\dc', exec, env: {}, platform: 'win32' });
+  const vbs = await fs.readFile(win.vbs, 'utf8');
+  expect(vbs).toContain('C:\\dc\\scripts\\signin-helper.ts');
+  expect(vbs).toContain('WScript.Arguments(0)');
+  expect(calls.at(-1)).toEqual(['reg', 'add', 'HKCU\\Software\\Classes\\design-curation-signin\\shell\\open\\command', '/ve', '/d', expect.stringContaining('"%1"'), '/f']);
+  calls.length = 0;
+  expect(await removeHelper({ paths: win, exec, platform: 'win32' })).toBe(true);
+  expect(calls).toEqual([['reg', 'delete', 'HKCU\\Software\\Classes\\design-curation-signin', '/f']]);
 });
 
 test('removeHelper moves the helper to the Trash and leaves other apps alone', async () => {

@@ -238,8 +238,21 @@ const ANALYSE_PROMPT = `Analyse the new refs in the Design Curation library.
 
 const LOCAL_BASE = 'http://127.0.0.1:4637';
 
-export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
+export type McpServerOptions = {
+  link?: Linker;
+  /**
+   * Runs before every tool call. The local (stdio) server uses it to make sure the library server is up,
+   * since media links point at it. A failure here never fails the tool.
+   */
+  beforeTool?: () => Promise<void>;
+};
+
+export function createMcpServer(opts: McpServerOptions = {}): McpServer {
   const link = opts.link ?? makeLinker(LOCAL_BASE, authToken());
+  const tool = <A>(handler: (args: A) => Promise<CallToolResult>) => guarded<A>(async args => {
+    await opts.beforeTool?.().catch(() => undefined);
+    return handler(args);
+  });
   const server = new McpServer({ name: 'design-curation', version: '0.1.0' });
 
   server.registerTool('search_refs', {
@@ -253,7 +266,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       limit: z.number().int().min(1).max(100).default(20),
     },
     annotations: readOnly,
-  }, guarded(async ({ query, category, family, tags, limit }) => {
+  }, tool(async ({ query, category, family, tags, limit }) => {
     const cards = searchRefs({ query, category, family, tags, limit });
     return text(cards.length ? cards.map(cardLine).join('\n') : 'No refs match.');
   }));
@@ -266,7 +279,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       include_media: z.boolean().default(true),
     },
     annotations: readOnly,
-  }, guarded(async ({ ref: input, include_media }) => {
+  }, tool(async ({ ref: input, include_media }) => {
     const ref = await findRef(input, { allowTitleSearch: true });
     const parts = [renderBody(ref.fm).trim(), '## Files (download links, valid 7 days)', await pathsBlock(ref, link)];
     if (ref.fm.category === 'photography' && ref.fm.tool_settings?.lightroom) {
@@ -290,7 +303,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
     description: 'Read one style family: its idea, shared traits, how to apply it and its member refs. Use when a ref names a family or the user wants a look shared by several refs.',
     inputSchema: { slug: z.string() },
     annotations: readOnly,
-  }, guarded(async ({ slug }) => {
+  }, tool(async ({ slug }) => {
     const family = await readFamily(slug);
     return text(familyMarkdown(family, searchRefs({ family: slug })));
   }));
@@ -303,7 +316,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       format: z.enum(['brief', 'style-guide']).default('brief'),
     },
     annotations: readOnly,
-  }, guarded(async ({ refs, format }) => {
+  }, tool(async ({ refs, format }) => {
     const found: Ref[] = [];
     for (const input of refs) found.push(await findRef(input, { allowTitleSearch: true }));
     const brief = renderBrief(found, format);
@@ -323,7 +336,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
   server.registerTool('list_families', {
     description: 'List every style family with its idea and member count. Use to see what looks the library already groups together.',
     annotations: readOnly,
-  }, guarded(async () => {
+  }, tool(async () => {
     const families = await listFamilies();
     if (!families.length) return text('No families yet.');
     return text(families.map(f => `${f.slug} — ${f.name} · ${f.status} · ${f.members.length} members\n  ${f.idea}`).join('\n'));
@@ -332,7 +345,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
   server.registerTool('list_categories', {
     description: 'Count refs per category (web, app, photography, videography, graphic, motion). Use to see what the library holds.',
     annotations: readOnly,
-  }, guarded(async () => {
+  }, tool(async () => {
     const c = counts();
     const lines = CATEGORIES.map(key => `${key} (${CATEGORY_LABELS[key]}): ${c.byCategory[key]}`);
     return text([...lines, `total: ${c.total} · pending analysis: ${c.pending}`].join('\n'));
@@ -342,7 +355,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
     description:
       'List refs waiting for analysis. Use first when the user says "analyse new refs". Refs still capturing, waiting for a sign-in or failed are listed separately with the reason, because they cannot be analysed yet.',
     annotations: readOnly,
-  }, guarded(async () => {
+  }, tool(async () => {
     const { refs, errors } = await listRefs();
     const waiting = refs.filter(r => r.fm.status !== 'analysed');
     const ready = waiting.filter(r => r.fm.status === 'pending' && r.fm.capture.state === 'done');
@@ -358,7 +371,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
         const { state, error } = r.fm.capture;
         if (state === 'queued') return 'waiting to be captured';
         if (state === 'capturing') return 'capture in progress';
-        if (state === 'signin_needed') return 'sign-in needed (the user uses "Sign in on your Mac" in the app)';
+        if (state === 'signin_needed') return 'sign-in needed (the user clicks "Sign in" on the ref in the app)';
         return `capture failed${error ? `: ${scrub(error)}` : ''}`;
       };
       lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.capture.state}: ${reason(r)}`));
@@ -375,7 +388,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       page: z.number().int().min(1).default(1),
     },
     annotations: readOnly,
-  }, guarded(async ({ ref: input, page }) => {
+  }, tool(async ({ ref: input, page }) => {
     const ref = await findRef(input, { allowTitleSearch: true });
     const pics = await analysisImages(ref);
     const pages = Math.max(1, Math.ceil(pics.length / IMAGES_PER_PAGE));
@@ -424,7 +437,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       ref: z.string().describe('Id, slug or title'),
       analysis: z.record(z.string(), z.unknown()).describe('The analysis object, shaped as the guide on page 1 describes'),
     },
-  }, guarded(async ({ ref: input, analysis }) => {
+  }, tool(async ({ ref: input, analysis }) => {
     const ref = await findRef(input);
     const result = await saveAnalysis(ref.fm.id, analysis);
     if (!result.ok) return fail(['Not saved. Fix these and call save_analysis again:', ...result.errors].join('\n'));
@@ -445,7 +458,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       ref: z.string().describe('Id, slug or title'),
       changes: z.record(z.string(), z.unknown()),
     },
-  }, guarded(async ({ ref: input, changes }) => {
+  }, tool(async ({ ref: input, changes }) => {
     const ref = await findRef(input);
     const next = await updateRefBreakdown(ref.fm.id, changes as BreakdownPatch);
     return text(`Updated #${next.fm.id}: ${Object.keys(changes).join(', ')} (locked against re-analysis)`);
@@ -459,7 +472,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       traits: z.array(z.string()).optional(),
       how_to_apply: z.array(z.string()).optional(),
     },
-  }, guarded(async ({ slug, idea, traits, how_to_apply }) => {
+  }, tool(async ({ slug, idea, traits, how_to_apply }) => {
     if (idea === undefined && traits === undefined && how_to_apply === undefined) return fail('Nothing to update: pass idea, traits or how_to_apply.');
     const family = await updateFamily(slug, { idea, traits, how_to_apply });
     return text(familyMarkdown(family, searchRefs({ family: slug })));
@@ -469,7 +482,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
     description:
       'List every family with its traits, member count and status, and flag one-member families. Run at the end of "analyse new refs". Suggest merges to the user; do not merge without confirmation.',
     annotations: readOnly,
-  }, guarded(async () => {
+  }, tool(async () => {
     const families = await listFamilies();
     if (!families.length) return text('No families yet.');
     const lines = families.map(f => `${f.slug} — ${f.name} · ${f.status} · ${f.members.length} members\n  idea: ${f.idea}\n  traits: ${f.traits.join('; ')}`);
@@ -488,7 +501,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       into: z.string(),
       confirmed_by_user: z.literal(true).describe('Must be true: the user confirmed this merge'),
     },
-  }, guarded(async ({ from, into }) => {
+  }, tool(async ({ from, into }) => {
     await mergeFamilies(from, into);
     return text(`Merged family ${from} into ${into}. Its member refs now belong to ${into}.`);
   }));
@@ -500,7 +513,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
       new_name: z.string(),
       confirmed_by_user: z.literal(true).describe('Must be true: the user confirmed this rename'),
     },
-  }, guarded(async ({ slug, new_name }) => {
+  }, tool(async ({ slug, new_name }) => {
     const family = await renameFamily(slug, new_name);
     return text(`Renamed ${slug} → "${family.name}" (slug ${family.slug}).`);
   }));
@@ -508,7 +521,7 @@ export function createMcpServer(opts: { link?: Linker } = {}): McpServer {
   server.registerTool('reanalyse_ref', {
     description: 'Put a ref back in the pending queue so it can be analysed again (the previous analysis is kept in its history). Use when the user wants a ref redone, then run the analysis steps.',
     inputSchema: { ref: z.string().describe('Id, slug or title') },
-  }, guarded(async ({ ref: input }) => {
+  }, tool(async ({ ref: input }) => {
     const ref = await findRef(input);
     const next = await markForReanalysis(ref.fm.id);
     return text(`#${next.fm.id} ${next.fm.slug} is pending again.`);

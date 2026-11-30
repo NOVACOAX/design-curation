@@ -418,3 +418,21 @@ test('prompt analyse-new-refs exists and names the steps', async () => {
   const body = (got.messages[0].content as { text: string }).text;
   for (const tool of ['list_pending', 'get_ref_for_analysis', 'save_analysis', 'update_family', 'review_families']) expect(body).toMatch(tool);
 });
+
+test('beforeTool runs before every tool call, and its failure never fails the tool', async () => {
+  let calls = 0;
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer({
+    link: makeLinker('http://test:1', 'k', () => 0),
+    beforeTool: async () => {
+      calls += 1;
+      throw new Error('could not start the library server');
+    },
+  }).connect(serverSide);
+  const local = new Client({ name: 'local', version: '0' });
+  await local.connect(clientSide);
+  const result = (await local.callTool({ name: 'list_categories', arguments: {} })) as Result;
+  expect(result.isError).toBeFalsy();
+  expect(calls).toBe(1);
+  await local.close();
+});

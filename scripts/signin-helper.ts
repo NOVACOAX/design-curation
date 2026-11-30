@@ -1,22 +1,23 @@
-// The Mac side of signing in. The app's "Sign in on your Mac" link opens design-curation-signin://ref/<id>;
-// the Design Curation Sign-In app (see install-signin-helper.ts) hands the link to this script, which
-// opens the ref's site in a Chromium window on a profile kept on the Mac, then uploads that site's
-// cookies to the server, which imports them and captures the ref again.
+// The computer side of signing in. The app's "Sign in" link opens design-curation-signin://ref/<id>;
+// the handler install-signin-helper.ts set up hands the link to this script, which opens the ref's site
+// in a Chromium window on a profile kept on this computer, then uploads that site's cookies to the server,
+// which imports them and captures the ref again. The server can be a home server or this computer.
 //
 // Run: pnpm run signin-helper -- design-curation-signin://ref/7
 //      pnpm run signin-helper -- --set-token        (server URL and token, saved with mode 600)
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import type { Cookie } from 'playwright';
 import { cookieMatchesHost, openSignInSession } from '../src/capture/browser.ts';
+import { isLoopback } from '../src/core/config.ts';
+import { appDirs } from './platform.ts';
 import { ask } from './shell.ts';
 import type { SignInSession } from '../src/capture/browser.ts';
 
 export const SCHEME = 'design-curation-signin';
 export const DEFAULT_SERVER = 'http://127.0.0.1:4637';
-export const SUPPORT_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'Design Curation');
+export const SUPPORT_DIR = appDirs().support;
 export const CONFIG_FILE = path.join(SUPPORT_DIR, 'signin.json');
 export const HELPER_PROFILE = path.join(SUPPORT_DIR, 'browser-profile');
 export const TOKEN_REJECTED = 'Token rejected; run pnpm run signin-helper -- --set-token';
@@ -54,7 +55,9 @@ function normalise(cfg: { server?: unknown; token?: unknown }): HelperConfig | n
   const server = typeof cfg.server === 'string' ? cfg.server.trim().replace(/\/+$/, '') : '';
   // A token copied from the compose file may come with its quotes.
   const token = typeof cfg.token === 'string' ? cfg.token.trim().replace(/^(["'])(.*)\1$/, '$2').trim() : '';
-  return isHttpUrl(server) && token !== '' ? { server, token } : null;
+  if (!isHttpUrl(server)) return null;
+  // A server on this computer runs with auth off, so it needs no token.
+  return token !== '' || isLoopback(new URL(server).hostname) ? { server, token } : null;
 }
 
 export async function readConfig(file: string = CONFIG_FILE): Promise<HelperConfig> {
@@ -72,7 +75,7 @@ export async function readConfig(file: string = CONFIG_FILE): Promise<HelperConf
 /** Saves the config readable only by the user (mode 600), creating its folder. */
 export async function writeConfig(cfg: HelperConfig, file: string = CONFIG_FILE): Promise<void> {
   const clean = normalise(cfg);
-  if (!clean) throw new Error('The server must be an http(s) address and the token must not be empty');
+  if (!clean) throw new Error('The server must be an http(s) address, and the token must not be empty unless the server is this computer');
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   await fs.writeFile(file, `${JSON.stringify(clean, null, 2)}\n`, { mode: 0o600 });
   // `mode` only applies when the file is created.
@@ -93,7 +96,7 @@ async function call(deps: SignInDeps, method: string, apiPath: string, body?: un
   const res = await deps.fetch(`${deps.cfg.server}${apiPath}`, {
     method,
     headers: {
-      authorization: `Bearer ${deps.cfg.token}`,
+      ...(deps.cfg.token !== '' && { authorization: `Bearer ${deps.cfg.token}` }),
       ...(body !== undefined && { 'content-type': 'application/json' }),
     },
     ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -171,7 +174,7 @@ export const notificationScript = (msg: string): string =>
 
 function notify(msg: string): void {
   console.log(`${new Date().toISOString()} ${msg}`);
-  execFile('osascript', ['-e', notificationScript(msg)], () => undefined);
+  if (process.platform === 'darwin') execFile('osascript', ['-e', notificationScript(msg)], () => undefined);
 }
 
 /** Asks for the server URL and the token (the token isn't echoed), then saves them. */
@@ -201,7 +204,7 @@ async function main(): Promise<void> {
   try {
     const id = parseSignInLink(link);
     const cfg = await readConfig();
-    // The Mac keeps its own profile, never the repo's browser-profile/; paths() reads this at call time.
+    // The helper keeps its own profile, never the library's browser-profile/; paths() reads this at call time.
     process.env.DC_PROFILE_DIR = HELPER_PROFILE;
     await runSignIn(id, { cfg, fetch, notify, ...fromSession(url => openSignInSession(url)) });
   } catch (error) {

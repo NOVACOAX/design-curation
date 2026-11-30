@@ -8,6 +8,10 @@ import '@fontsource/jetbrains-mono/500.css';
 import './styles/tokens.css';
 import './styles/app.css';
 import App, { queueImport } from './App.tsx';
+import { watchInstallPrompt } from './installPrompt.ts';
+
+// Before the first render: the browser can offer installation at any moment.
+watchInstallPrompt();
 
 // "Open with Design Curation" in Finder (manifest file_handlers) delivers files through the launch queue.
 type LaunchParams = { files: readonly FileSystemFileHandle[] };

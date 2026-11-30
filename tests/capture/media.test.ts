@@ -285,7 +285,8 @@ describe('normalizeUpload', () => {
 test('heicCommand picks sips on darwin and heif-convert elsewhere', () => {
   expect(heicCommand('/l/a.heic', '/l/a.jpg', 'darwin')).toEqual(['/usr/bin/sips', ['-s', 'format', 'jpeg', '/l/a.heic', '--out', '/l/a.jpg']]);
   expect(heicCommand('/l/a.heic', '/l/a.jpg', 'linux')).toEqual(['heif-convert', ['-q', '92', '/l/a.heic', '/l/a.jpg']]);
-  expect(heicCommand('/l/a.heic', '/l/a.jpg')[0]).toBe(process.platform === 'darwin' ? '/usr/bin/sips' : 'heif-convert');
+  expect(heicCommand('C:\\l\\a.heic', 'C:\\l\\a.jpg', 'win32')[0]).toBe('ffmpeg');
+  expect(heicCommand('/l/a.heic', '/l/a.jpg')[0]).toBe(process.platform === 'darwin' ? '/usr/bin/sips' : process.platform === 'win32' ? 'ffmpeg' : 'heif-convert');
 });
 
 describe('sha256File', () => {

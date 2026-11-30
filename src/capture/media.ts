@@ -316,11 +316,14 @@ export async function sliceTall(file: string, sliceHeight = 1600, max = 4): Prom
   return slices;
 }
 
-/** How to turn a HEIC into a JPEG here: sips on macOS, libheif's heif-convert elsewhere (the server image). */
+/**
+ * How to turn a HEIC into a JPEG here: sips on macOS, ffmpeg on Windows (7.1 or later reads HEIC; untested),
+ * libheif's heif-convert elsewhere (the server image).
+ */
 export function heicCommand(file: string, out: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
-  return platform === 'darwin'
-    ? ['/usr/bin/sips', ['-s', 'format', 'jpeg', file, '--out', out]]
-    : ['heif-convert', ['-q', '92', file, out]];
+  if (platform === 'darwin') return ['/usr/bin/sips', ['-s', 'format', 'jpeg', file, '--out', out]];
+  if (platform === 'win32') return ['ffmpeg', ['-y', '-loglevel', 'error', '-i', file, '-frames:v', '1', '-q:v', '2', out]];
+  return ['heif-convert', ['-q', '92', file, out]];
 }
 
 /**

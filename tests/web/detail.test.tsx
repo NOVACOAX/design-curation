@@ -154,9 +154,9 @@ test('SignInAction links to the helper scheme', async () => {
   mockFetch({ '/api/refs/7': () => detail(fm) });
   renderDetail(7);
 
-  const link = await screen.findByRole('link', { name: 'Sign in on your Mac' });
+  const link = await screen.findByRole('link', { name: 'Sign in' });
   expect(link).toHaveAttribute('href', 'design-curation-signin://ref/7');
-  expect(screen.getByText(/Sign-in happens on your Mac with the Design Curation Sign-In helper/)).toBeInTheDocument();
+  expect(screen.getByText(/Opens the site in a sign-in window \(the Design Curation Sign-In helper\)/)).toBeInTheDocument();
   expect(screen.getByText(/from Instagram/)).toBeInTheDocument();
 });
 
@@ -372,8 +372,8 @@ test('queue groups refs by what they wait on', async () => {
   expect(await screen.findByText('HTTP 404')).toBeInTheDocument();
   expect(new URL(String(fetchMock.mock.calls[0]![0]), 'http://x').searchParams.get('status')).toBe('needs_attention');
 
-  expect(screen.getByRole('link', { name: 'Sign in on your Mac' })).toHaveAttribute('href', 'design-curation-signin://ref/3');
-  expect(screen.getByText(/Sign-in happens on your Mac/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', 'design-curation-signin://ref/3');
+  expect(screen.getByText(/Opens the site in a sign-in window/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Retry capture' })).toBeInTheDocument();
 });
 

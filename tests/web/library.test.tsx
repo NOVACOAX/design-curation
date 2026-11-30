@@ -6,6 +6,14 @@ import type { RefCard as Card } from '../../src/core/searchIndex.ts';
 import App from '../../web/src/App.tsx';
 import { RefCard } from '../../web/src/components/RefCard.tsx';
 import { AddRefModal } from '../../web/src/components/AddRefModal.tsx';
+import { ServerDown } from '../../web/src/components/ServerDown.tsx';
+import { requestLocalStart } from '../../web/src/localServer.ts';
+
+// jsdom serves the app from localhost, which counts as this computer: the start link is a spy here.
+vi.mock('../../web/src/localServer.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../web/src/localServer.ts')>()),
+  requestLocalStart: vi.fn(),
+}));
 
 type Handler = (init: RequestInit | undefined, url: URL) => unknown;
 
@@ -63,12 +71,35 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('App shows server-down state when /api/stats fails', async () => {
+test('on this computer, a server that is down is started through the starter link, once', async () => {
+  vi.mocked(requestLocalStart).mockClear();
   mockFetch({ '/api/stats': () => { throw new TypeError('Failed to fetch'); } });
   render(<App />);
-  expect(await screen.findByText("Library server isn't running")).toBeInTheDocument();
-  expect(screen.getByText('pnpm run server')).toBeInTheDocument();
+  expect(await screen.findByText('Starting your library…')).toBeInTheDocument();
+  expect(requestLocalStart).toHaveBeenCalledTimes(1);
+  expect(screen.getByText(/tick/)).toHaveTextContent('If your browser asks whether to open Design Curation Starter, tick Always allow and click Open.');
   expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Start library' }));
+  expect(requestLocalStart).toHaveBeenCalledTimes(2);
+});
+
+test('a start that stalls says how to repair the install', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  mockFetch({ '/api/stats': () => { throw new TypeError('Failed to fetch'); } });
+  render(<App />);
+  await screen.findByText('Starting your library…');
+  await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+  expect(screen.getByText("Your library isn't running")).toBeInTheDocument();
+  expect(screen.getByText('pnpm run install-local')).toBeInTheDocument();
+});
+
+test('served from a home server, the down page says how to start the server', () => {
+  render(<ServerDown onRetry={() => undefined} checking={false} local={false} />);
+  expect(screen.getByText("Library server isn't running")).toBeInTheDocument();
+  expect(screen.getByText('docker start design-curation')).toBeInTheDocument();
+  expect(screen.getByText('pnpm run start')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start library' })).not.toBeInTheDocument();
 });
 
 test('server-down state retries and recovers', async () => {
@@ -80,11 +111,11 @@ test('server-down state retries and recovers', async () => {
   });
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
-  await screen.findByText('Checking again every 5 seconds');
+  await screen.findByText('Checking again every second');
   up = true;
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await screen.findByRole('navigation', { name: 'Categories' })).toBeInTheDocument();
-  expect(screen.queryByText("Library server isn't running")).not.toBeInTheDocument();
+  expect(screen.queryByText('Starting your library…')).not.toBeInTheDocument();
 });
 
 test('App renders the library: counts, tabs, family chips and cards', async () => {
@@ -286,7 +317,7 @@ test('a failed refresh after loading keeps the library and the open import, unde
   act(() => FakeEventSource.instances[0]!.push('ref', { type: 'ref', id: 1 }));
 
   expect(await screen.findByText('Server unreachable — retrying')).toBeInTheDocument();
-  expect(screen.queryByText("Library server isn't running")).not.toBeInTheDocument();
+  expect(screen.queryByText('Starting your library…')).not.toBeInTheDocument();
   expect(screen.getByText('Stillpage')).toBeInTheDocument();
   expect(screen.getByRole('dialog', { name: 'Add a ref' })).toBe(dialog);
   expect(within(dialog).getByLabelText(/Note/)).toHaveValue('half typed');

@@ -532,6 +532,41 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .server-down__text { margin: 16px 0 12px; }
 .server-down__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 20px; }
 .server-down__note { color: var(--mute); font-size: var(--text-ui); }
+.server-down__hint {
+  margin: 0 0 4px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--accent);
+  background: var(--chip);
+  font-size: var(--text-ui);
+}
+.server-down__help { margin-top: 16px; }
+.server-down__help p { margin: 0 0 10px; }
+
+/* --- Install the app ------------------------------------------------------------ */
+
+.install-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin: 0 0 20px;
+  padding: 10px 12px 10px 16px;
+  border: var(--rule);
+  background: var(--card);
+  font-size: var(--text-ui);
+}
+.install-bar__text { flex: 1 1 280px; margin: 0; }
+.install-bar__close {
+  min-width: 38px;
+  min-height: 38px;
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.install-bar__close:hover { color: var(--ink); }
 
 .command {
   overflow-x: auto;

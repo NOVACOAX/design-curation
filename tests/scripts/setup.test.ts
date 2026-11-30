@@ -1,7 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import fs from 'node:fs';
-import * as setup from '../../scripts/setup.ts';
-import { MCP_NAME, checkTools, mcpRemoveArgs, removeMcp } from '../../scripts/setup.ts';
+import { REPO_ROOT } from '../../src/core/config.ts';
+import { MCP_NAME, checkTools, mcpAddArgs, mcpRemoveArgs, removeMcp, toolFix } from '../../scripts/setup.ts';
 import type { Exec } from '../../scripts/setup.ts';
 
 afterEach(() => {
@@ -10,11 +9,28 @@ afterEach(() => {
 
 const enoent = () => Object.assign(new Error('spawn yt-dlp ENOENT'), { code: 'ENOENT' });
 
-test('setup no longer registers an MCP server (the server is remote now)', () => {
-  expect('mcpAddArgs' in setup).toBe(false);
-  const source = fs.readFileSync(new URL('../../scripts/setup.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/'mcp',\s*'add'/);
-  expect(source).not.toContain('claude mcp add');
+test('mcpAddArgs registers the stdio server at user scope', () => {
+  expect(mcpAddArgs('/Users/you/Design Curation', {})).toEqual([
+    'mcp', 'add', '--scope', 'user', 'design-curation', '--',
+    'node', '--disable-warning=ExperimentalWarning', '/Users/you/Design Curation/src/mcp/main.ts',
+  ]);
+});
+
+test('mcpAddArgs passes a moved library and profile on, and can name the node to run', () => {
+  const args = mcpAddArgs('/repo', { DC_LIBRARY_DIR: '/Volumes/Archive/library', DC_PROFILE_DIR: '/p', HOME: '/Users/you' }, '/opt/homebrew/bin/node');
+  expect(args).toEqual([
+    'mcp', 'add', '--scope', 'user', 'design-curation',
+    '-e', 'DC_LIBRARY_DIR=/Volumes/Archive/library', '-e', 'DC_PROFILE_DIR=/p', '--',
+    '/opt/homebrew/bin/node', '--disable-warning=ExperimentalWarning', '/repo/src/mcp/main.ts',
+  ]);
+  expect(mcpAddArgs().at(-1)).toBe(`${REPO_ROOT}/src/mcp/main.ts`);
+});
+
+test('tool fixes use Homebrew on macOS and winget on Windows', () => {
+  expect(toolFix('ffmpeg', 'darwin')).toBe('brew install ffmpeg');
+  expect(toolFix('yt-dlp', 'darwin')).toBe('brew install yt-dlp');
+  expect(toolFix('ffmpeg', 'win32')).toBe('winget install --id Gyan.FFmpeg -e');
+  expect(toolFix('yt-dlp', 'win32')).toBe('winget install --id yt-dlp.yt-dlp -e');
 });
 
 test('the MCP name and remove args stay for uninstall-mcp', () => {
@@ -28,7 +44,7 @@ test('checkTools reports a missing yt-dlp with its fix', async () => {
     return { stdout: `${cmd} 1.0\n`, stderr: '' };
   });
 
-  const tools = await checkTools(exec);
+  const tools = await checkTools(exec, 'darwin');
 
   expect(tools).toEqual([
     { name: 'ffmpeg', ok: true },
@@ -48,7 +64,7 @@ test('checkTools offers brew install ffmpeg for a missing ffmpeg or ffprobe', as
     return { stdout: '', stderr: '' };
   });
 
-  const missing = (await checkTools(exec)).filter(tool => !tool.ok);
+  const missing = (await checkTools(exec, 'darwin')).filter(tool => !tool.ok);
 
   expect(missing).toEqual([
     { name: 'ffmpeg', ok: false, fix: 'brew install ffmpeg' },
