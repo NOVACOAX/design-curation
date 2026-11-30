@@ -10,7 +10,9 @@ You save references (websites, app screens, photos, videos, graphics, motion pie
 - **No AI calls from the app:** the app captures media and stores what you give it. All analysis is done by your own Claude Code session through the MCP.
 - **Nothing is hard-deleted:** deleting a ref moves it to `library/trash/`.
 
-![The library: refs as cards, filtered by category and style family](docs/screenshots/library.webp)
+![The library: refs as cards, filtered by category and style family, with the "Install app" banner at the top](docs/screenshots/library.webp)
+
+<sub>The banner at the top installs Design Curation as an app in one click. On your own computer, opening that app starts the library.</sub>
 
 ## Install it
 
