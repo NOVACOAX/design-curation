@@ -20,7 +20,14 @@ Open [Claude Code](https://claude.com/claude-code) and say:
 
 > install and set this up: https://github.com/NOVACOAX/design-curation
 
-Claude installs what's missing (Node, pnpm, ffmpeg, yt-dlp), installs the library, and walks you through the few clicks it can't do for you: installing the app from your browser, and, on a Mac without Homebrew, typing your password once. After that, Design Curation is an app on your computer. Opening it starts the library, and closing it stops the library 2 minutes later.
+Claude installs what's missing (Node, pnpm, ffmpeg, yt-dlp), installs the library, and walks you through the few clicks it can't do for you:
+- installing the app from your browser
+- adding the extension to the same browser
+- on a Mac without Homebrew, typing your password once
+
+After that, Design Curation is an app on your computer. Opening it starts the library, and closing it stops the library 2 minutes later. The extension saves what you're looking at straight into the library.
+
+On Windows this works from the Claude desktop app too. The installer notices that it's running inside the app's package and runs itself again outside it, so your browser can see what it installed.
 
 The steps Claude follows are in [INSTALL.md](INSTALL.md), so you can also follow them by hand.
 
@@ -79,8 +86,11 @@ pnpm install && pnpm run install-local
 - installs Playwright's Chromium and creates `library/`
 - builds the web app
 - installs the **Design Curation Starter** (a `design-curation-start://` link handler that starts the server) and the sign-in helper
-- registers the stdio MCP server with Claude Code at user scope
+- registers the stdio MCP server with Claude Code at user scope (with the `claude` command, or in `~/.claude.json` when there isn't one, as in the Claude desktop app)
+- builds the Chrome extension into `extension/dist/`
 - starts the server and opens the app in your browser
+
+Then load `extension/dist/` at `chrome://extensions` (Developer mode → **Load unpacked**), and click **Save** in the settings page it opens. The address is already filled in, and the library on your computer needs no token.
 
 `pnpm run install-local --check` reports what's in place, and `--remove` undoes it all except your library.
 
@@ -180,13 +190,17 @@ If a capture still fails, the ref is kept with its link. Drop a screenshot or th
 
 ## Chrome extension
 
-The extension in `extension/` saves pages, links, images, videos, snapshots of an area, and recordings of an area straight to the server. Build it with `pnpm run build:extension` and load `extension/dist/` unpacked at `chrome://extensions`. [extension/README.md](extension/README.md) has the setup and a manual test checklist.
+The extension in `extension/` saves pages, links, images, videos, snapshots of an area, and recordings of an area straight to the library. `pnpm run install-local` builds it; otherwise run `pnpm run build:extension`. Load `extension/dist/` unpacked at `chrome://extensions`.
+- **For the library on your computer**, keep the address the settings page shows (`http://127.0.0.1:4637`) and leave the token empty. Open the app before you save, since the library only runs while the app is open (and for 2 minutes after).
+- **For a home server**, enter its address and its token.
+
+[extension/README.md](extension/README.md) has the setup and a manual test checklist.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `pnpm run install-local` | Installs the library on this computer (macOS; Windows untested): app build, starter, sign-in helper, MCP. `--check` reports, `--remove` undoes |
+| `pnpm run install-local` | Installs the library on this computer (macOS; Windows untested): app build, starter, sign-in helper, MCP, extension build. `--check` reports, `--remove` undoes |
 | `pnpm run start` | Starts the server if it isn't running, with auto-stop on. `--open` also opens the app |
 | `pnpm run server` | Builds `web/` and serves the app and API on http://127.0.0.1:4637 until stopped |
 | `pnpm run dev:web` | Vite dev server on 4638, proxying the API to 4637 |

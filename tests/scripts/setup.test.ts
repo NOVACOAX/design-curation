@@ -1,6 +1,12 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { REPO_ROOT } from '../../src/core/config.ts';
-import { MCP_NAME, checkTools, mcpAddArgs, mcpRemoveArgs, removeMcp, toolFix } from '../../scripts/setup.ts';
+import {
+  MCP_NAME, binScript, checkTools, claudeConfigFile, isMissingCommand, mcpAddArgs, mcpConfigEntry, mcpInConfig, mcpRemoveArgs,
+  registerLocalMcp, removeMcp, setMcpInConfig, toolFix, unregisterLocalMcp,
+} from '../../scripts/setup.ts';
 import type { Exec } from '../../scripts/setup.ts';
 
 afterEach(() => {
@@ -93,4 +99,81 @@ test('removeMcp ignores "not found" but not other failures', async () => {
 
   const broken = Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
   await expect(removeMcp(vi.fn<Exec>(async () => { throw broken; }))).rejects.toThrow('ENOENT');
+});
+
+const tempFile = async (name: string) => path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'dc-setup-')), name);
+
+test('claudeConfigFile is ~/.claude.json, or inside CLAUDE_CONFIG_DIR', () => {
+  expect(claudeConfigFile({}, '/Users/you')).toBe('/Users/you/.claude.json');
+  expect(claudeConfigFile({ CLAUDE_CONFIG_DIR: '/cfg' }, '/Users/you')).toBe('/cfg/.claude.json');
+});
+
+test('mcpConfigEntry matches what `claude mcp add` would register', () => {
+  expect(mcpConfigEntry('/repo', { DC_LIBRARY_DIR: '/lib', HOME: '/h' }, '/usr/local/bin/node')).toEqual({
+    type: 'stdio',
+    command: '/usr/local/bin/node',
+    args: ['--disable-warning=ExperimentalWarning', '/repo/src/mcp/main.ts'],
+    env: { DC_LIBRARY_DIR: '/lib' },
+  });
+});
+
+test('setMcpInConfig adds and removes the server and keeps everything else in the file', async () => {
+  const file = await tempFile('.claude.json');
+  await fs.writeFile(file, JSON.stringify({ numStartups: 7, mcpServers: { other: { type: 'http', url: 'x' } } }));
+
+  expect(await setMcpInConfig(mcpConfigEntry('/repo', {}, 'node'), file)).toBe(true);
+  const written = JSON.parse(await fs.readFile(file, 'utf8'));
+  expect(written.numStartups).toBe(7);
+  expect(Object.keys(written.mcpServers)).toEqual(['other', MCP_NAME]);
+  expect(await mcpInConfig(file)).toBe(true);
+
+  expect(await setMcpInConfig(null, file)).toBe(true);
+  expect(await setMcpInConfig(null, file)).toBe(false);
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ numStartups: 7, mcpServers: { other: { type: 'http', url: 'x' } } });
+  expect(await fs.readdir(path.dirname(file))).toEqual(['.claude.json']);
+});
+
+test('setMcpInConfig creates a missing file but never touches one that isn\'t JSON', async () => {
+  const fresh = await tempFile('.claude.json');
+  await setMcpInConfig(mcpConfigEntry('/repo', {}, 'node'), fresh);
+  expect(Object.keys(JSON.parse(await fs.readFile(fresh, 'utf8')).mcpServers)).toEqual([MCP_NAME]);
+
+  const broken = await tempFile('.claude.json');
+  await fs.writeFile(broken, '{ not json');
+  await expect(setMcpInConfig(mcpConfigEntry('/repo', {}, 'node'), broken)).rejects.toThrow();
+  expect(await fs.readFile(broken, 'utf8')).toBe('{ not json');
+  expect(await mcpInConfig(broken)).toBe(false);
+});
+
+test('isMissingCommand knows ENOENT and cmd.exe\'s "not recognized"', () => {
+  expect(isMissingCommand(enoent())).toBe(true);
+  expect(isMissingCommand(Object.assign(new Error('Command failed: claude mcp get'), {
+    stderr: "'claude' is not recognized as an internal or external command,\r\noperable program or batch file.",
+  }))).toBe(true);
+  expect(isMissingCommand(Object.assign(new Error('Command failed'), { stderr: 'No MCP server found with name: x' }))).toBe(false);
+});
+
+test('without a claude command, the local MCP goes into Claude Code\'s settings file', async () => {
+  const file = await tempFile('.claude.json');
+  const missing = vi.fn<Exec>(async () => {
+    throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
+  });
+
+  expect(await registerLocalMcp(missing, '/usr/bin/node', file)).toBe('config-file');
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).mcpServers[MCP_NAME].command).toBe('/usr/bin/node');
+  expect(await unregisterLocalMcp(missing, file)).toBe(true);
+  expect(await mcpInConfig(file)).toBe(false);
+});
+
+test('with a claude command, registering uses it and leaves the settings file alone', async () => {
+  const file = await tempFile('.claude.json');
+  const exec = vi.fn<Exec>(async () => ({ stdout: '', stderr: '' }));
+  expect(await registerLocalMcp(exec, '/usr/bin/node', file)).toBe('claude');
+  expect(exec.mock.calls.map(([cmd, args]) => [cmd, args[0], args[1]])).toEqual([['claude', 'mcp', 'remove'], ['claude', 'mcp', 'add']]);
+  await expect(fs.access(file)).rejects.toThrow();
+});
+
+test('setup runs Playwright and Vite with Node directly, not through pnpm', () => {
+  expect(binScript('vite', '/repo')).toBe('/repo/node_modules/vite/bin/vite.js');
+  expect(binScript('playwright', '/repo')).toBe('/repo/node_modules/playwright/cli.js');
 });

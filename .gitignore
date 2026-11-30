@@ -13,3 +13,7 @@ deploy/docker-compose.filled.yml
 # Not published
 docs/superpowers/
 .impeccable/
+
+# Written by install-local when it reruns itself outside the Claude app package on Windows
+.install-local.cmd
+.install-local.log

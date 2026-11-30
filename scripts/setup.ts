@@ -6,6 +6,7 @@
 // It never starts the server and never touches existing refs.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { PORT, REPO_ROOT, paths } from '../src/core/config.ts';
@@ -60,10 +61,94 @@ export function mcpAddArgs(repoRoot: string = REPO_ROOT, env: NodeJS.ProcessEnv 
   ];
 }
 
-/** Registers the local stdio MCP server at user scope, replacing an earlier registration. */
-export async function registerLocalMcp(exec: Exec = defaultExec, node: string = process.execPath): Promise<void> {
-  await removeMcp(exec);
-  await exec('claude', mcpAddArgs(REPO_ROOT, process.env, node));
+/** Whether a command failed because it isn't installed (ENOENT, or cmd.exe's "is not recognized"). */
+export const isMissingCommand = (error: unknown): boolean => {
+  const { code, stderr = '', message = '' } = error as { code?: unknown; stderr?: string; message?: string };
+  return code === 'ENOENT' || /not (found|recognized as an internal)/i.test(`${stderr}\n${message}`);
+};
+
+/**
+ * Claude Code's own settings file, which holds the user-scope MCP servers. The Claude desktop app runs
+ * Claude Code without putting a `claude` command on the PATH, so the installer writes here then.
+ */
+export function claudeConfigFile(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): string {
+  return path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+}
+
+/** The entry `claude mcp add` writes for the stdio MCP server (see `mcpAddArgs`). */
+export function mcpConfigEntry(repoRoot: string = REPO_ROOT, env: NodeJS.ProcessEnv = process.env, node = 'node') {
+  return {
+    type: 'stdio',
+    command: node,
+    args: ['--disable-warning=ExperimentalWarning', path.join(repoRoot, 'src', 'mcp', 'main.ts')],
+    env: Object.fromEntries(PASSED_ENV.filter(key => env[key]).map(key => [key, env[key]!])),
+  };
+}
+
+async function readClaudeConfig(file: string): Promise<Record<string, unknown> | null> {
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf8');
+  } catch {
+    return null;
+  }
+  const value: unknown = JSON.parse(text);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone.`);
+  return value as Record<string, unknown>;
+}
+
+const serversIn = (config: Record<string, unknown> | null): Record<string, unknown> => {
+  const servers = config?.mcpServers;
+  return servers && typeof servers === 'object' && !Array.isArray(servers) ? servers as Record<string, unknown> : {};
+};
+
+/** Whether Claude Code's settings file lists the MCP server at user scope. */
+export async function mcpInConfig(file: string = claudeConfigFile()): Promise<boolean> {
+  return MCP_NAME in serversIn(await readClaudeConfig(file).catch(() => null));
+}
+
+/**
+ * Sets (or, with null, removes) the MCP server in Claude Code's settings file, keeping everything else
+ * in it. Written beside the file and renamed over it, so a failure never leaves half a file.
+ * Resolves whether the file changed. A file that isn't JSON is never touched.
+ */
+export async function setMcpInConfig(entry: ReturnType<typeof mcpConfigEntry> | null, file: string = claudeConfigFile()): Promise<boolean> {
+  const config = await readClaudeConfig(file);
+  const servers = serversIn(config);
+  if (entry === null && !(MCP_NAME in servers)) return false;
+  const next = { ...(config ?? {}), mcpServers: { ...servers } as Record<string, unknown> };
+  if (entry === null) delete next.mcpServers[MCP_NAME];
+  else next.mcpServers[MCP_NAME] = entry;
+  const temp = `${file}.design-curation-${process.pid}.tmp`;
+  await fs.writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  await fs.rename(temp, file);
+  return true;
+}
+
+/**
+ * Registers the local stdio MCP server at user scope, replacing an earlier registration. Uses the
+ * `claude` command when there is one, or else writes Claude Code's settings file. Resolves which.
+ */
+export async function registerLocalMcp(exec: Exec = defaultExec, node: string = process.execPath, file: string = claudeConfigFile()): Promise<'claude' | 'config-file'> {
+  try {
+    await removeMcp(exec);
+    await exec('claude', mcpAddArgs(REPO_ROOT, process.env, node));
+    return 'claude';
+  } catch (error) {
+    if (!isMissingCommand(error)) throw error;
+  }
+  await setMcpInConfig(mcpConfigEntry(REPO_ROOT, process.env, node), file);
+  return 'config-file';
+}
+
+/** Removes the local registration, with the `claude` command or else from the settings file. Resolves whether there was one. */
+export async function unregisterLocalMcp(exec: Exec = defaultExec, file: string = claudeConfigFile()): Promise<boolean> {
+  try {
+    return await removeMcp(exec);
+  } catch (error) {
+    if (!isMissingCommand(error)) throw error;
+  }
+  return setMcpInConfig(null, file);
 }
 
 export function mcpRemoveArgs(): string[] {
@@ -86,14 +171,34 @@ export async function removeMcp(exec: Exec = defaultExec): Promise<boolean> {
   }
 }
 
-/** Runs a long step with its output shown live. */
-function step(label: string, cmd: string, args: string[]): Promise<void> {
+/** Runs a long step with its output shown live: one or more commands, one after another. */
+async function step(label: string, ...commands: [string, string[]][]): Promise<void> {
   console.log(`\n→ ${label}`);
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, shellArgs(cmd, args), { cwd: REPO_ROOT, stdio: 'inherit', shell: needsShell(cmd) });
-    child.on('error', reject);
-    child.on('exit', code => (code === 0 ? resolve() : reject(new Error(`${label} failed (${cmd} exited ${code})`))));
-  });
+  for (const [cmd, args] of commands) {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(cmd, shellArgs(cmd, args), { cwd: REPO_ROOT, stdio: 'inherit', shell: needsShell(cmd) });
+      child.on('error', reject);
+      child.on('exit', code => (code === 0 ? resolve() : reject(new Error(`${label} failed (${path.basename(cmd)} exited ${code})`))));
+    });
+  }
+}
+
+/**
+ * A dependency's command-line script, run with this Node. Setup then needs no package manager, which
+ * matters on Windows, where pnpm can fail to switch versions inside the Claude desktop app's package.
+ */
+export const binScript = (pkg: 'playwright' | 'vite', repo: string = REPO_ROOT): string =>
+  path.join(repo, 'node_modules', pkg, pkg === 'vite' ? path.join('bin', 'vite.js') : 'cli.js');
+
+/** Where `buildExtension` puts the unpacked Chrome extension. */
+export const EXTENSION_DIR = path.join(REPO_ROOT, 'extension', 'dist');
+
+/** Builds the Chrome extension to extension/dist, as `pnpm run build:extension` does. */
+export async function buildExtension(): Promise<void> {
+  const vite = binScript('vite');
+  await step('Building the Chrome extension',
+    [process.execPath, [vite, 'build', '-c', 'extension/vite.config.ts', '--logLevel', 'warn']],
+    [process.execPath, [vite, 'build', '-c', 'extension/vite.content.config.ts', '--logLevel', 'warn']]);
 }
 
 /** The shared setup steps. Rejects with the missing tools when capture can't work yet. */
@@ -105,15 +210,15 @@ export async function runSetup(again = 'pnpm run setup'): Promise<void> {
     throw new Error(`Install the missing tools above, then run \`${again}\` again.`);
   }
 
-  await step('Installing the capture browser (Playwright Chromium)', 'pnpm', ['exec', 'playwright', 'install', 'chromium']);
+  await step('Installing the capture browser (Playwright Chromium)', [process.execPath, [binScript('playwright'), 'install', 'chromium']]);
 
   const { library, refs, families, trash } = paths();
   for (const dir of [refs, families, trash]) await fs.mkdir(dir, { recursive: true });
   const shown = path.relative(REPO_ROOT, library);
   console.log(`\n→ Library ready at ${shown && !shown.startsWith('..') && !path.isAbsolute(shown) ? shown : library}`);
 
-  await step('Building the app', 'pnpm', ['exec', 'vite', 'build', 'web', '--logLevel', 'warn']);
-  await step('Drawing the app icons', process.execPath, ['scripts/make-icons.ts']);
+  await step('Building the app', [process.execPath, [binScript('vite'), 'build', 'web', '--logLevel', 'warn']]);
+  await step('Drawing the app icons', [process.execPath, ['scripts/make-icons.ts']]);
 }
 
 async function main(): Promise<void> {

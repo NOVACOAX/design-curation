@@ -257,3 +257,73 @@ export function registerSchemeCalls({ scheme, label, vbs, systemRoot = process.e
 }
 
 export const unregisterSchemeCall = (scheme: string): string[] => ['delete', classesKey(scheme), '/f'];
+
+// ---------------------------------------------------------------------------
+// Windows: running inside an app package (MSIX), such as the Claude desktop app
+// ---------------------------------------------------------------------------
+//
+// Commands that the Claude desktop app runs on Windows run inside its MSIX package. Windows sends their
+// writes to AppData and to HKCU\Software\Classes into a private copy that only that package sees. So a
+// link handler installed from there looks fine from inside, while Chrome, which runs outside the package,
+// sees no handler at all. Anything Explorer starts runs outside the package, so the installer reruns itself
+// through explorer.exe.
+
+/** Asks Windows for this process's package name: GetCurrentPackageFullName fails with 15700 outside a package. */
+export const PACKAGE_NAME_SCRIPT = [
+  "$sig = '[DllImport(\"kernel32.dll\", CharSet = CharSet.Unicode)] public static extern int GetCurrentPackageFullName(ref int length, System.Text.StringBuilder name);'",
+  '$k = Add-Type -MemberDefinition $sig -Name Package -Namespace DesignCuration -PassThru',
+  '$n = 0',
+  'if ($k::GetCurrentPackageFullName([ref]$n, $null) -ne 15700) { $b = New-Object System.Text.StringBuilder $n; [void]$k::GetCurrentPackageFullName([ref]$n, $b); $b.ToString() }',
+].join('; ');
+
+/**
+ * The app package this process runs inside on Windows, or null outside one. Two signs, either is enough:
+ * a probe file written to AppData turns up in a package's LocalCache, or Windows reports a package name.
+ */
+export async function windowsPackage({ env = process.env, home = os.homedir(), exec }: {
+  env?: NodeJS.ProcessEnv; home?: string; exec: Exec;
+}): Promise<string | null> {
+  const roaming = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const dir = path.join(roaming, APP_NAME);
+  const probe = `.package-probe-${process.pid}-${Date.now()}`;
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, probe), '');
+    const packages = path.join(local, 'Packages');
+    for (const name of await fs.readdir(packages).catch(() => [] as string[])) {
+      if (await exists(path.join(packages, name, 'LocalCache', 'Roaming', APP_NAME, probe))) return name;
+    }
+  } catch {
+    // Can't tell from the files; ask Windows instead.
+  } finally {
+    await fs.rm(path.join(dir, probe), { force: true }).catch(() => undefined);
+  }
+  try {
+    const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PACKAGE_NAME_SCRIPT]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The line a rerun writes last to its log, with its exit code. */
+export const RERUN_EXIT_MARK = '::design-curation-exit';
+
+/** A .cmd that runs `node script ...args` with the baked env, sending all output to `log` and ending it with the exit code. */
+export function rerunScript({ node, script, args, env, log }: {
+  node: string; script: string; args: string[]; env: NodeJS.ProcessEnv; log: string;
+}): string {
+  const plain = (value: string) => value.replaceAll('"', '');
+  const argv = [node, '--disable-warning=ExperimentalWarning', script, ...args].map(arg => `"${plain(arg)}"`).join(' ');
+  return [
+    '@echo off',
+    `title ${APP_NAME} installer`,
+    `echo Setting up ${APP_NAME}. This window closes by itself when it's done.`,
+    // %% is one % inside a .cmd file.
+    ...bakedEnv(env, ';').map(([key, value]) => `set "${key}=${plain(value).replaceAll('%', '%%')}"`),
+    `${argv} > "${plain(log)}" 2>&1`,
+    `>> "${plain(log)}" echo ${RERUN_EXIT_MARK} %ERRORLEVEL%`,
+    '',
+  ].join('\r\n');
+}

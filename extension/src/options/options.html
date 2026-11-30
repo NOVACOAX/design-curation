@@ -11,20 +11,23 @@
       .token-row { display: flex; gap: 8px; }
       .actions { display: flex; align-items: center; gap: 16px; }
       .actions .status { margin: 0; }
+      .hint { margin: 0 0 24px; color: var(--mute); font-size: var(--text-ui); line-height: 1.6; }
     </style>
   </head>
   <body>
     <main class="options">
       <h1 class="title">Design Curation</h1>
+      <p class="hint">For the library on this computer, keep the address below, leave the token empty and click Save.
+        For a home server, enter its address and its token.</p>
       <form id="settings" novalidate>
         <label class="field">
           <span class="label">Server address</span>
-          <input id="server" name="server" type="url" placeholder="http://design.home" autocomplete="off" spellcheck="false" required />
+          <input id="server" name="server" type="url" placeholder="http://127.0.0.1:4637" autocomplete="off" spellcheck="false" required />
         </label>
         <label class="field">
           <span class="label">Token</span>
           <span class="token-row">
-            <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required />
+            <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" placeholder="Not needed on this computer" />
             <button id="reveal" class="quiet" type="button" aria-pressed="false">Show</button>
           </span>
         </label>

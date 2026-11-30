@@ -1,5 +1,5 @@
 import { checkConnection } from '../shared/api.ts';
-import { getSettings, normaliseSettings, saveSettings } from '../shared/settings.ts';
+import { LOCAL_SERVER, getSettings, normaliseSettings, saveSettings } from '../shared/settings.ts';
 import type { Settings } from '../shared/settings.ts';
 
 const form = document.querySelector<HTMLFormElement>('#settings')!;
@@ -47,4 +47,7 @@ const saved = await getSettings();
 if (saved) {
   server.value = saved.server;
   token.value = saved.token;
+} else {
+  // Most people run the library on their own computer, which needs no token.
+  server.value = LOCAL_SERVER;
 }

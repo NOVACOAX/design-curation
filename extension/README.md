@@ -1,6 +1,6 @@
 # Design Curation for Chrome
 
-Saves pages, links, images, videos, snapshots of an area and recordings of an area to the Design Curation library on the home server. The design is in `docs/superpowers/specs/2026-11-19-chrome-extension-design.md`.
+Saves pages, links, images, videos, snapshots of an area and recordings of an area to a Design Curation library: the one on your computer, or one on a home server.
 
 ## Build and install
 
@@ -13,8 +13,10 @@ Saves pages, links, images, videos, snapshots of an area and recordings of an ar
 
 ## Settings
 
-Until the address and token are saved, every action opens the settings page. Open it from the extension's card (**Details → Extension options**) or by right-clicking the toolbar button → **Options**.
+Until the settings are saved, every action opens the settings page. It also opens by itself when the extension is first loaded. Open it later from the extension's card (**Details → Extension options**) or by right-clicking the toolbar button → **Options**.
 
+- **The library on this computer** (`pnpm run install-local`): keep the address it shows, `http://127.0.0.1:4637`, leave the token empty and click **Save**. That library runs only while the app is open, so open the app before you save. Otherwise the extension says "The library isn't running".
+- **A home server.** Enter its address and token.
 - **Server address.** Any of the server's addresses works, for example:
   - a local DNS name: `http://design.home`
   - the LAN address: `http://192.168.1.50:4637`

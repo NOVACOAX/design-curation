@@ -1,4 +1,5 @@
 import type { Category } from '../../../src/core/categories.ts';
+import { isLocalServer } from './settings.ts';
 import type { Settings } from './settings.ts';
 
 /** The fields every save sends, whatever it carries. */
@@ -13,7 +14,13 @@ export type SaveResult =
 export const MAX_FILE_BYTES = 500 * 1024 * 1024;
 const WRONG_TOKEN = 'Wrong token. Check the extension settings.';
 
-const unreachable = (s: Settings) => `Can't reach the server at ${s.server}`;
+const unreachable = (s: Settings) =>
+  (isLocalServer(s.server)
+    ? "The library isn't running. Open the Design Curation app, then try again."
+    : `Can't reach the server at ${s.server}`);
+
+/** The library on this computer runs without a token, so none is sent. */
+const authHeaders = (s: Settings): Record<string, string> => (s.token ? { Authorization: `Bearer ${s.token}` } : {});
 
 /** The web app's page for a ref. */
 export function refUrl(s: Settings, id: number): string {
@@ -24,7 +31,7 @@ export function refUrl(s: Settings, id: number): string {
 export async function checkConnection(s: Settings): Promise<{ ok: true; total: number } | { ok: false; message: string }> {
   let res: Response;
   try {
-    res = await fetch(`${s.server}/api/stats`, { headers: { Authorization: `Bearer ${s.token}` } });
+    res = await fetch(`${s.server}/api/stats`, { headers: authHeaders(s) });
   } catch {
     return { ok: false, message: unreachable(s) };
   }
@@ -62,7 +69,7 @@ export function uploadRef(
   return new Promise(resolve => {
     const xhr = opts.xhr ? opts.xhr() : new XMLHttpRequest();
     xhr.open('POST', `${s.server}/api/refs`);
-    xhr.setRequestHeader('Authorization', `Bearer ${s.token}`);
+    for (const [name, value] of Object.entries(authHeaders(s))) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = event => {
       if (event.lengthComputable && event.total > 0) opts.onProgress?.(event.loaded / event.total);
     };

@@ -5,6 +5,7 @@
 What they get:
 
 - **Design Curation as an app** on their computer, installed from Chrome, Edge or Brave. Opening the app starts the library by itself, and the library stops 2 minutes after they close the app.
+- **The Design Curation extension** in the same browser, to save pages, images, videos and parts of the screen while they browse.
 - **The library's tools in Claude Code**, in every project, through the `design-curation` MCP server.
 - **A sign-in helper** for refs from sites that need a login (Instagram, Pinterest).
 
@@ -19,7 +20,7 @@ What they get:
 - **Never type or ask for the person's password.** Commands that need one (installing Homebrew, anything with `sudo`) are theirs to run. Give them the exact command and tell them what to expect.
 - **Ask before you install something they didn't expect.** "Install and set this up" covers everything listed below. Anything else needs their OK first.
 - **Never delete their library.** It's `library/` inside the project folder. Not even when uninstalling.
-- After each manual step, check the result with `pnpm run install-local --check` before moving on.
+- After each manual step, check the result with `pnpm run install-local --check` (on Windows, `node scripts/install-local.ts --check`) before moving on.
 - **Every step can be repeated safely.** If something fails half-way, fix the cause and run the same command again.
 
 ## macOS
@@ -93,8 +94,9 @@ cd ~/design-curation && pnpm install && pnpm run install-local
 2. installs the browser it captures with (Playwright Chromium)
 3. creates the library and builds the app
 4. installs the **Design Curation Starter** (it starts the library when the app opens) and the **Design Curation Sign-In** helper
-5. registers the MCP server with Claude Code
-6. starts the library and opens it in the browser
+5. registers the MCP server with Claude Code. Without a `claude` command (the Claude desktop app doesn't add one), it writes the server into Claude Code's settings file, `~/.claude.json`, instead
+6. builds the extension into `extension/dist`
+7. starts the library and opens it in the browser
 
 It ends with a "What you need to do now" list. Go on to "Finish with the person" below.
 
@@ -127,10 +129,26 @@ git clone https://github.com/NOVACOAX/design-curation.git ~/design-curation
 ```
 
 ```bash
-cd ~/design-curation && pnpm install && pnpm run install-local
+cd ~/design-curation && pnpm install
+```
+
+If `pnpm install` fails with `resolve the installed @pnpm/exe` (pnpm can't switch to the version the project pins), use that version through npx instead:
+
+```bash
+cd ~/design-curation && npx -y pnpm@10.33.2 install
+```
+
+Then run the installer with Node directly, so pnpm isn't needed for it:
+
+```bash
+cd ~/design-curation && node scripts/install-local.ts
 ```
 
 It does the same as on macOS. The starter and sign-in helper are registered for the current user only (no administrator rights needed), and they run without a console window.
+
+**Inside the Claude desktop app.** The desktop app is a Windows app package (MSIX). Commands it runs, yours included, run inside that package, and Windows keeps their changes to AppData and to the registry's `HKCU\Software\Classes` inside it too. The browser runs outside the package and would never see the starter. The installer detects this and runs itself again outside the package through `explorer.exe`. Tell the person a console window will open and close by itself. Its output appears in your command's output as it runs. Do the same with `--check` and `--remove`; they rerun outside the package the same way.
+
+If the installer says it couldn't run outside the package, it prints a line for PowerShell. Ask the person to open **PowerShell** (Start menu → type "PowerShell" → Enter), paste that line and press Enter, then tell you when it's done. Run `node scripts/install-local.ts --check` afterwards.
 
 ## Finish with the person
 
@@ -142,9 +160,17 @@ Relay the "What you need to do now" list that `install-local` printed, one step 
 
    The app opens in its own window, and they can keep it in the Dock (macOS) or pin it to the taskbar (Windows).
 
-2. **Open it from now on** from Launchpad, Spotlight, the Dock or the Start menu. The first time the library isn't already running, the browser asks whether to open **Design Curation Starter**. They should tick **Always allow** and click **Open**. A few seconds later the library appears.
+2. **Add the extension.** Do this while the library is running (right after step 1):
+   1. Open a new tab, type `chrome://extensions` (Edge: `edge://extensions`, Brave: `brave://extensions`) and press Return/Enter.
+   2. Turn on **Developer mode**, a switch on that page.
+   3. Click **Load unpacked** and choose the `extension/dist` folder inside the project. `install-local` printed its full path; give it to them. In the folder picker on a Mac, ⌘⇧G opens a box to paste the path into. On Windows, they paste it into the address bar at the top of the picker.
+   4. The extension's settings page opens by itself. The address is already filled in (`http://127.0.0.1:4637`). They leave the token empty and click **Save**. It shows "Connected · N refs".
 
-3. **Restart Claude Code** so it loads the library's tools. After that, in any project, they can add refs in the app and then say **"analyse new refs"** to Claude.
+   They can pin the extension from the puzzle-piece icon in the toolbar. Saving with it needs the library running, so they open the app first.
+
+3. **Open it from now on** from Launchpad, Spotlight, the Dock or the Start menu. The first time the library isn't already running, the browser asks whether to open **Design Curation Starter**. They should tick **Always allow** and click **Open**. A few seconds later the library appears.
+
+4. **Restart Claude Code** so it loads the library's tools. After that, in any project, they can add refs in the app and then say **"analyse new refs"** to Claude.
 
 When they say the app is installed, confirm:
 
@@ -152,7 +178,7 @@ When they say the app is installed, confirm:
 pnpm run install-local --check
 ```
 
-Every line should be ✓. "Server running now" may show ✗ once the library has stopped itself; that's fine.
+Every line should be ✓. "Server running now" may show ✗ once the library has stopped itself; that's fine. "Extension loaded in the browser" is a best guess from the browser's profile files; if it shows ✗ but the extension's settings page says "Connected", it's fine.
 
 If a ref shows **Sign-in needed**, they click **Sign in** on it, log in to the site in the window that opens, and close it. The capture then runs again by itself.
 
@@ -162,6 +188,8 @@ If a ref shows **Sign-in needed**, they click **Sign in** on it, log in to the s
 cd ~/design-curation && git pull && pnpm install && pnpm run install-local --no-open
 ```
 
+This rebuilds the extension too. Ask the person to click the reload arrow on its card at `chrome://extensions`.
+
 ## If something goes wrong
 
 | What the person sees | What to do |
@@ -169,12 +197,15 @@ cd ~/design-curation && git pull && pnpm install && pnpm run install-local --no-
 | "Starting your library…" that never finishes, or nothing happens on **Start library** | Run `pnpm run install-local --check`. If the starter shows ✗, run `pnpm run install-local --no-open`. Read the logs (below). To start it by hand: `pnpm run start --open` |
 | The browser never asked to open Design Curation Starter | They may have clicked "Cancel" or left "Always allow" unticked earlier. Have them click **Start library** on that page and choose **Open** |
 | "Port 4637 is in use" in the server log | Something else uses the port. Find it with `lsof -i :4637` (macOS) or `netstat -ano \| findstr 4637` (Windows) |
-| The project folder was moved or renamed | Run `pnpm run install-local --no-open` again from the new place |
-| Claude Code doesn't have the library's tools | Run `claude mcp get design-curation`. If it's missing, run `pnpm run install-local --no-open`, then restart Claude Code |
+| Windows: **Start library** does nothing, and the browser's console says the scheme "does not have a registered handler" | The installer ran inside the Claude desktop app's package and didn't rerun outside it. Run `node scripts/install-local.ts --no-open` again; it reruns outside the package. If that fails, have the person run the PowerShell line it prints |
+| The extension says "The library isn't running" | Open the Design Curation app first, then save again |
+| The extension says "Wrong token" or can't reach the server | Open its settings (right-click its toolbar icon → **Options**). For the library on this computer the address is `http://127.0.0.1:4637` and the token stays empty |
+| The project folder was moved or renamed | Run `pnpm run install-local --no-open` again from the new place. Then remove the extension at `chrome://extensions` and load `extension/dist` from the new place |
+| Claude Code doesn't have the library's tools | Run `pnpm run install-local --check`. If "Claude Code MCP" shows ✗, run `pnpm run install-local --no-open`, then restart Claude Code. Without a `claude` command, the server is in `mcpServers` in `~/.claude.json` (`%USERPROFILE%\.claude.json` on Windows) |
 
 Logs:
 - macOS: `~/Library/Logs/Design Curation/` (`server.log`, `starter.log`, `signin.log`)
-- Windows: `%LOCALAPPDATA%\Design Curation\Logs\`
+- Windows: `%LOCALAPPDATA%\Design Curation\Logs\`. When Claude, in the desktop app, started the library through its tools, the library ran inside the app's package, so its log is under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local\Design Curation\Logs\` instead
 
 ## Uninstalling
 
@@ -182,4 +213,4 @@ Logs:
 pnpm run install-local --remove
 ```
 
-This removes the starter, the sign-in helper and the Claude Code registration. It never touches the library. The person removes the app itself from the browser: open it, then use its menu (⋮ or …) → **Uninstall Design Curation**. Delete the project folder only if they ask you to, and confirm first that they want their library (`library/` inside it) gone for good.
+This removes the starter, the sign-in helper and the Claude Code registration. It never touches the library. The person removes the extension with **Remove** on its card at `chrome://extensions`, and the app itself from the browser: open it, then use its menu (⋮ or …) → **Uninstall Design Curation**. Delete the project folder only if they ask you to, and confirm first that they want their library (`library/` inside it) gone for good.

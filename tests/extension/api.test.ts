@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { checkConnection, refUrl, uploadRef } from '../../extension/src/shared/api.ts';
 import type { SavePayload } from '../../extension/src/shared/api.ts';
-import { getSettings, saveSettings } from '../../extension/src/shared/settings.ts';
+import { getSettings, isLocalServer, saveSettings } from '../../extension/src/shared/settings.ts';
 import type { Settings } from '../../extension/src/shared/settings.ts';
 
 const settings: Settings = { server: 'http://design.home', token: 'secret' };
@@ -177,6 +177,31 @@ describe('checkConnection', () => {
     });
     expect(await checkConnection(settings)).toEqual({ ok: false, message: "Can't reach the server at http://design.home" });
   });
+
+  test('the library on this computer: no token is sent, and a stopped library says to open the app', async () => {
+    const local: Settings = { server: 'http://127.0.0.1:4637', token: '' };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ total: 3 }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await checkConnection(local)).toEqual({ ok: true, total: 3 });
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:4637/api/stats', { headers: {} });
+
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(await checkConnection(local)).toEqual({
+      ok: false, message: "The library isn't running. Open the Design Curation app, then try again.",
+    });
+  });
+});
+
+test('uploadRef sends no Authorization header to the library on this computer', async () => {
+  const xhr = new FakeXhr();
+  const result = uploadRef({ server: 'http://127.0.0.1:4637', token: '' }, { category: 'web', url: 'https://example.com' }, {
+    xhr: () => xhr as unknown as XMLHttpRequest,
+  });
+  expect(xhr.headers).toEqual({});
+  xhr.respond(201, { id: 9 });
+  expect(await result).toEqual({ kind: 'saved', id: 9 });
 });
 
 test('refUrl points at the web app’s ref page', () => {
@@ -220,5 +245,19 @@ describe('settings', () => {
 
   test('saveSettings rejects an empty token', async () => {
     await expect(saveSettings({ server: 'http://design.home', token: '  ' })).rejects.toThrow(/token/i);
+  });
+
+  test('the library on this computer needs no token', async () => {
+    await saveSettings({ server: 'http://127.0.0.1:4637/', token: '' });
+    expect(await getSettings()).toEqual({ server: 'http://127.0.0.1:4637', token: '' });
+    expect(isLocalServer('http://localhost:4637')).toBe(true);
+    expect(isLocalServer('http://[::1]:4637')).toBe(true);
+    expect(isLocalServer('http://192.168.1.50:4637')).toBe(false);
+    expect(isLocalServer('not a url')).toBe(false);
+  });
+
+  test('a home server saved without a token still counts as not set up', async () => {
+    store = { server: 'http://design.home', token: '' };
+    expect(await getSettings()).toBeNull();
   });
 });
