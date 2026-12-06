@@ -73,7 +73,7 @@ export async function dropCarry(area: SessionArea, tabId: number): Promise<void>
 /** `init` with the carried notes, when it is the kind of panel they were kept for. */
 export function withCarry(init: PanelInit, carry: Carry | null): PanelInit {
   if (!carry || carry.for !== init.kind) return init;
-  return { ...init, carry: { note: carry.note, category: carry.category } };
+  return { ...init, carry: { note: carry.note, category: carry.category, ...(typeof carry.into === 'number' && { into: carry.into }) } };
 }
 
 /** Where save.html finds the init for a recording whose tab went away, by the clip's capture ID. */

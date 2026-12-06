@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { paths } from './config.ts';
 import { CATEGORIES } from './categories.ts';
 import type { Category } from './categories.ts';
+import { overallCapture } from './captureState.ts';
 import type { RefFrontMatter } from './schema.ts';
 import { listRefs } from './refStore.ts';
 
@@ -24,6 +25,8 @@ export type RefCard = {
   thumb?: string;
   added: string;
   hexes: string[];
+  /** How many designs the ref holds, set only when there is more than one. */
+  items?: number;
 };
 
 export type SearchQuery = {
@@ -119,10 +122,11 @@ function toCard(fm: RefFrontMatter, dir: string): RefCard {
     tags: fm.tags,
     idea: fm.idea,
     status: fm.status,
-    capture_state: fm.capture.state,
+    capture_state: overallCapture(fm).state,
     added: fm.added,
     hexes: fm.palette.map(p => p.hex),
   };
+  if (fm.items?.length) card.items = fm.items.length + 1;
   if (existsSync(thumbFile)) {
     card.thumb = path.relative(paths().library, thumbFile).split(path.sep).join('/');
   }
@@ -138,8 +142,12 @@ function ftsRow(fm: RefFrontMatter): Record<(typeof FTS_COLUMNS)[number], string
     palette: fm.palette.map(p => `${p.hex} ${p.role}`).join(' '),
     sections: Object.values(fm.sections).flat().join(' '),
     family: fm.family ?? '',
-    notes: [fm.user_notes, fm.analysis_notes].filter(Boolean).join(' '),
-    source: [fm.source.url, fm.source.author, fm.source.file_name].filter(Boolean).join(' '),
+    notes: [fm.user_notes, fm.analysis_notes, ...(fm.items ?? []).map(item => item.note)].filter(Boolean).join(' '),
+    source: [fm.source, ...(fm.items ?? []).map(item => item.source)]
+      .flatMap(s => [s.url, s.author, s.file_name])
+      .concat((fm.items ?? []).map(item => item.title))
+      .filter(Boolean)
+      .join(' '),
   };
 }
 
@@ -150,7 +158,7 @@ function write(handle: DatabaseSync, fm: RefFrontMatter, dir: string): void {
   handle.prepare('delete from refs_fts where rowid = ?').run(fm.id);
   handle
     .prepare('insert into refs (id, category, family, status, capture_state, added, tags, card) values (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(fm.id, fm.category, fm.family ?? null, fm.status, fm.capture.state, fm.added, JSON.stringify(fm.tags), JSON.stringify(card));
+    .run(fm.id, fm.category, fm.family ?? null, fm.status, overallCapture(fm).state, fm.added, JSON.stringify(fm.tags), JSON.stringify(card));
   handle
     .prepare(`insert into refs_fts (rowid, ${FTS_COLUMNS.join(', ')}) values (?, ${FTS_COLUMNS.map(() => '?').join(', ')})`)
     .run(fm.id, ...FTS_COLUMNS.map(column => fts[column]));

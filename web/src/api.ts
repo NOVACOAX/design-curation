@@ -4,14 +4,23 @@ import type { Category } from '../../src/core/categories.ts';
 import type { FamilyWithMembers } from '../../src/core/families.ts';
 import type { FramesManifest } from '../../src/capture/media.ts';
 import type { DetectedSource } from '../../src/capture/detect.ts';
-import type { Family, FontEntry, PaletteEntry, RefFrontMatter } from '../../src/core/schema.ts';
+import type { Family, FontEntry, PaletteEntry, RefFrontMatter, RefItem } from '../../src/core/schema.ts';
 import type { Counts, RefCard, SearchQuery } from '../../src/core/searchIndex.ts';
 
-export type { Category, Counts, DetectedSource, Family, FamilyWithMembers, FontEntry, FramesManifest, PaletteEntry, RefCard, RefFrontMatter, SearchQuery };
+export type { Category, Counts, DetectedSource, Family, FamilyWithMembers, FontEntry, FramesManifest, PaletteEntry, RefCard, RefFrontMatter, RefItem, SearchQuery };
+
+/**
+ * One item's media, as links. `base` is the item's folder inside the ref folder (`''` for the first,
+ * `items/2` for the next…); the frame files in `frames` are relative to it.
+ */
+export type ItemFiles = { base: string; capture: string[]; frames: FramesManifest | null; source: string[] };
 
 export type RefDetail = {
   fm: RefFrontMatter;
-  files: { capture: string[]; frames: FramesManifest | null; source: string[] };
+  /** The first item's media. */
+  files: ItemFiles;
+  /** The media of each further item, in the order of `fm.items`. */
+  items: { n: number; files: ItemFiles }[];
   body: string;
 };
 
@@ -116,6 +125,26 @@ export async function createRef(input: NewRef): Promise<CreateResult> {
   if (!res.ok || typeof body?.id !== 'number') throw new ApiError(res.status, body?.error ?? `${res.status} ${res.statusText}`);
   return { created: true, id: body.id };
 }
+
+/** A further design for an existing ref: a link or a file, with an optional note. */
+export type NewItem = { file?: File; url?: string; note?: string };
+export type AddItemResult = { added: true; n: number } | { added: false };
+
+/** Adds an item to ref `id`. `added: false` when the same link or file is already in that ref. */
+export async function addRefItem(id: number, input: NewItem): Promise<AddItemResult> {
+  const form = new FormData();
+  if (input.file) form.set('file', input.file);
+  if (input.url) form.set('url', input.url);
+  if (input.note) form.set('note', input.note);
+  const res = await fetch(refPath(id, 'items'), { method: 'POST', body: form });
+  if (res.status === 401) navigation.toLogin();
+  const body = await res.json().catch(() => null) as { n?: number; duplicateOf?: number; error?: string } | null;
+  if (res.status === 409 && typeof body?.duplicateOf === 'number') return { added: false };
+  if (!res.ok || typeof body?.n !== 'number') throw new ApiError(res.status, body?.error ?? `${res.status} ${res.statusText}`);
+  return { added: true, n: body.n };
+}
+
+export const removeRefItem = (id: number, n: number): Promise<{ ok: true }> => sendJson('DELETE', refPath(id, `items/${n}`));
 
 export const getRef = (id: number): Promise<RefDetail> => request(refPath(id));
 export const updateRef = (id: number, patch: RefPatch): Promise<{ fm: RefFrontMatter }> => sendJson('PATCH', refPath(id), patch);

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { paths } from './config.ts';
 import { Family } from './schema.ts';
 import { parseFamilyFile, stringifyFamilyFile } from './frontmatter.ts';
-import { listRefs, slugify, writeRef } from './refStore.ts';
+import { listRefs, slugify, updateRef } from './refStore.ts';
 
 export type FamilyWithMembers = Family & { members: number[] };
 
@@ -151,7 +151,10 @@ export function acceptFamily(slug: string): Promise<Family> {
 async function moveMembers(from: string, to: string): Promise<void> {
   const { refs } = await listRefs();
   for (const ref of refs) {
-    if (ref.fm.family === from) await writeRef({ fm: { ...ref.fm, family: to }, dir: ref.dir });
+    if (ref.fm.family !== from) continue;
+    await updateRef(ref.fm.id, fresh => {
+      if (fresh.fm.family === from) fresh.fm.family = to;
+    });
   }
 }
 

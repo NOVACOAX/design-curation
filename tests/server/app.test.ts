@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { Hono } from 'hono';
 import type { CaptureQueue } from '../../src/capture/pipeline.ts';
 import { proposeFamily } from '../../src/core/families.ts';
-import { createRef, readRef, refFiles, writeRef } from '../../src/core/refStore.ts';
+import { addRefItem, createRef, readRef, refFiles, writeRef } from '../../src/core/refStore.ts';
 import { closeIndex } from '../../src/core/searchIndex.ts';
 import { createApp } from '../../src/server/app.ts';
 import { sessionValue, signMediaPath } from '../../src/server/auth.ts';
@@ -448,6 +448,84 @@ describe('refs', () => {
     expect(brief.markdown).toContain('Example');
     expect((await app.request(`/api/refs/${ref.fm.id}/brief?format=style-guide`)).status).toBe(400);
     expect((await app.request(`/api/refs/${ref.fm.id}/brief?format=other`)).status).toBe(400);
+  });
+});
+
+describe('items: several designs in one ref', () => {
+  test('POST /api/refs/:id/items adds a link as the next item and queues the ref', async () => {
+    const ref = await linkRef('https://site.test/');
+    const res = await post(`/api/refs/${ref.fm.id}/items`, form({ url: 'https://site.test/pricing', note: 'tiers' }));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ id: ref.fm.id, n: 2 });
+    expect(queue.enqueue).toHaveBeenCalledWith(ref.fm.id);
+    expect(queue.emit).toHaveBeenCalledWith('changed', ref.fm.id);
+    const [item] = (await readRef(ref.fm.id)).fm.items!;
+    expect(item).toMatchObject({ n: 2, note: 'tiers', source: { kind: 'link', platform: 'website', url: 'https://site.test/pricing' } });
+  });
+
+  test('an uploaded file goes into the item\'s own source folder', async () => {
+    const ref = await linkRef('https://site.test/');
+    const res = await post(`/api/refs/${ref.fm.id}/items`, form({ file: png('detail.png', 'pixels'), page_url: 'https://site.test/x' }));
+    expect(res.status).toBe(201);
+    expect(await fs.readFile(path.join(ref.dir, 'items', '2', 'source', 'detail.png'), 'utf8')).toBe('pixels');
+    const [item] = (await readRef(ref.fm.id)).fm.items!;
+    expect(item!.source).toMatchObject({ kind: 'upload', file_name: 'detail.png', page_url: 'https://site.test/x' });
+    expect(item!.source.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('a link already in the ref → 409; one held by another ref is fine', async () => {
+    const ref = await linkRef('https://site.test/');
+    const other = await linkRef('https://other.test/');
+    const again = await post(`/api/refs/${ref.fm.id}/items`, form({ url: 'https://www.site.test/?utm_source=x' }));
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ duplicateOf: ref.fm.id });
+    const fromOther = await post(`/api/refs/${ref.fm.id}/items`, form({ url: 'https://other.test/' }));
+    expect(fromOther.status).toBe(201);
+    expect(other.fm.id).not.toBe(ref.fm.id);
+  });
+
+  test('bad item requests: unknown ref → 404, neither file nor url → 400', async () => {
+    expect((await post('/api/refs/99/items', form({ url: 'https://site.test/' }))).status).toBe(404);
+    const ref = await linkRef('https://site.test/');
+    expect((await post(`/api/refs/${ref.fm.id}/items`, form({ note: 'x' }))).status).toBe(400);
+  });
+
+  test('DELETE /api/refs/:id/items/:n moves the item to trash; the first item and unknown ones are refused', async () => {
+    const ref = await linkRef('https://site.test/');
+    await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://site.test/a' } });
+    expect((await app.request(`/api/refs/${ref.fm.id}/items/2`, { method: 'DELETE' })).status).toBe(200);
+    expect((await readRef(ref.fm.id)).fm.items).toBeUndefined();
+    expect((await app.request(`/api/refs/${ref.fm.id}/items/2`, { method: 'DELETE' })).status).toBe(404);
+    expect((await app.request(`/api/refs/${ref.fm.id}/items/1`, { method: 'DELETE' })).status).toBe(400);
+  });
+
+  test('GET /api/refs/:id lists each item\'s media under items/<n>', async () => {
+    const ref = await linkRef('https://site.test/');
+    await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://site.test/a' } });
+    await fs.writeFile(path.join(ref.dir, 'items', '2', 'capture', 'desktop.png'), 'x');
+    const body = (await (await app.request(`/api/refs/${ref.fm.id}`)).json()) as {
+      files: { base: string }; items: { n: number; files: { base: string; capture: string[] } }[];
+    };
+    const dirName = path.basename(ref.dir);
+    expect(body.files.base).toBe('');
+    expect(body.items).toEqual([{ n: 2, files: { base: 'items/2', capture: [`/media/${dirName}/items/2/capture/desktop.png`], frames: null, source: [] } }]);
+    expect((await app.request(body.items[0]!.files.capture[0]!)).status).toBe(200);
+  });
+
+  test('GET /api/refs?limit caps the list, newest first', async () => {
+    await linkRef('https://a.test/');
+    const b = await linkRef('https://b.test/');
+    const cards = (await (await app.request('/api/refs?limit=1')).json()) as { id: number }[];
+    expect(cards.map(c => c.id)).toEqual([b.fm.id]);
+    expect((await app.request('/api/refs?limit=0')).status).toBe(400);
+  });
+
+  test('cookies for an added item\'s site are kept', async () => {
+    const ref = await linkRef('https://site.test/');
+    await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'instagram', url: 'https://www.instagram.com/p/abc/' } });
+    const cookie = { name: 'sid', value: 'v', domain: '.instagram.com', path: '/', expires: 1900000000, httpOnly: true, secure: true, sameSite: 'Lax' as const };
+    const res = await postJson(`/api/refs/${ref.fm.id}/cookies`, { cookies: [cookie] });
+    expect(await res.json()).toEqual({ ok: true, imported: 1, dropped: 0 });
   });
 });
 

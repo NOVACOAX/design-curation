@@ -105,5 +105,16 @@ export function renderBody(fm: RefFrontMatter): string {
   if (s.file_name) source.push(`File: ${s.file_name}`);
   add('## Source', '', ...bullets(source));
 
+  if (fm.items?.length) {
+    const items = fm.items.map(item => {
+      const where = item.source.url ?? item.source.file_name ?? item.source.platform;
+      const parts = [`${item.n}. ${item.title ? `${item.title}: ` : ''}${where}`];
+      if (item.source.page_url) parts.push(`found on ${item.source.page_url}`);
+      if (item.note) parts.push(`note: ${item.note}`);
+      return parts.join(' · ');
+    });
+    add(`## More in this ref (${fm.items.length + 1} items, files in items/<n>/)`, '', ...items);
+  }
+
   return blocks.map(block => block.join('\n')).join('\n\n') + '\n';
 }

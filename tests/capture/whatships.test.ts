@@ -59,7 +59,7 @@ test('captureWhatships streams the twimg video and records the original post', a
     category: 'motion',
     source: { kind: 'link', platform: 'whatships', url: PAGE },
   });
-  const { videoFile, meta } = await captureWhatships(ref);
+  const { videoFile, meta } = await captureWhatships({ url: PAGE, dir: ref.dir });
 
   expect(videoFile).toBe(path.join(ref.dir, 'source', 'video.mp4'));
   expect([...(await fs.readFile(videoFile))]).toEqual([1, 2, 3, 4]);
@@ -67,9 +67,8 @@ test('captureWhatships streams the twimg video and records the original post', a
   expect(requested.some(r => r.url.includes('proxy.whatships.com'))).toBe(false);
   expect(requested.filter(r => r.url === PAGE).map(r => r.accept).sort()).toEqual(['text/html', 'text/markdown']);
 
-  const saved = await readRef(ref.fm.id);
-  expect(saved.fm.source.original_post).toBe('https://x.com/figma/status/2120926665790681354');
-  expect(saved.fm.source.author).toBe('@figma');
+  expect(meta.original_post).toBe('https://x.com/figma/status/2120926665790681354');
+  expect(meta.author).toBe('@figma');
   expect(await fs.readdir(path.join(ref.dir, 'source'))).toEqual(['video.mp4']);
 });
 
@@ -89,7 +88,7 @@ test('every whatships fetch carries an abort signal, and a hung one becomes a cl
   CAPTURE_TIMEOUTS.whatshipsVideoMs = 50;
   try {
     const ref = await createRef({ category: 'motion', source: { kind: 'link', platform: 'whatships', url: PAGE } });
-    await expect(captureWhatships(ref)).rejects.toThrow(/timed out/);
+    await expect(captureWhatships({ url: PAGE, dir: ref.dir })).rejects.toThrow(/timed out/);
     expect(signals).toHaveLength(3);
     expect(signals.every(signal => signal instanceof AbortSignal)).toBe(true);
     expect(await fs.readdir(path.join(ref.dir, 'source'))).toEqual([]);

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -184,6 +184,43 @@ afterAll(async () => {
 });
 
 describe('chrome extension, end to end (headless)', { timeout: STEP }, () => {
+  // Saves from one site are remembered so its next page joins the same ref; each test starts without that memory.
+  beforeEach(async () => {
+    const worker = await serviceWorker(ctx);
+    await worker.evaluate(() => chrome.storage.local.remove('recentSaves'));
+  });
+
+  test('the next page of a site goes into the ref its first page made', async () => {
+    const first = await openPage('/login.html');
+    let id: number;
+    try {
+      await start(first, { kind: 'page' });
+      const panel = await panelFrame(first);
+      expect(await panel.getAttribute('.picker', 'data-target')).toBe('');
+      await saveWithNote(panel, 'sign-in page');
+      id = await savedId(panel);
+    } finally {
+      await first.close();
+    }
+
+    // Another page of the same site (a URL no other test saves, since an item's link counts as a duplicate).
+    const next = await openPage('/login.html?step=2');
+    try {
+      await start(next, { kind: 'page' });
+      const panel = await panelFrame(next);
+      expect(await panel.getAttribute('.picker', 'data-target')).toBe(String(id));
+      expect(await panel.locator('.chips').isHidden()).toBe(true);
+      await saveWithNote(panel, 'the second step');
+      await panel.locator('.done', { hasText: `Added to #${id}` }).waitFor({ timeout: 20_000 });
+      const ref = await readRef(id);
+      expect(ref.fm.items).toEqual([expect.objectContaining({
+        n: 2, note: 'the second step', source: expect.objectContaining({ kind: 'link', url: `${site.base}/login.html?step=2` }),
+      })]);
+    } finally {
+      await next.close();
+    }
+  });
+
   test('page save creates a link ref with the guessed category and note', async () => {
     const page = await openPage('/post.html');
     try {
@@ -268,6 +305,14 @@ describe('chrome extension, end to end (headless)', { timeout: STEP }, () => {
     try {
       await start(page2, { kind: 'page' });
       const panel = await panelFrame(page2);
+      // The same site's next page defaults to the ref just made; a second copy is asked for with New ref.
+      expect(await panel.getAttribute('.picker', 'data-target')).toBe(String(first));
+      // The list searches the library: the ref just made is found by its number.
+      await panel.locator('input[name="target"]').click();
+      await panel.locator('input[name="target"]').fill(String(first));
+      await panel.getByRole('option', { name: new RegExp(`^#${first} · `) }).waitFor({ timeout: 10_000 });
+      await panel.getByRole('option', { name: 'New ref' }).click();
+      expect(await panel.getAttribute('.picker', 'data-target')).toBe('');
       await saveWithNote(panel, 'second');
       await panel.locator('.status', { hasText: `Already in the library as #${first}` }).waitFor({ timeout: 10_000 });
       await panel.getByRole('button', { name: 'Save anyway' }).click();

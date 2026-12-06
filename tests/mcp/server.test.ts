@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { closeIndex } from '../../src/core/searchIndex.ts';
 import { proposeFamily } from '../../src/core/families.ts';
-import { createRef, readRef, writeRef, refFiles } from '../../src/core/refStore.ts';
+import { addRefItem, createRef, readRef, writeRef, refFiles, updateRef } from '../../src/core/refStore.ts';
 import type { Ref } from '../../src/core/refStore.ts';
 import { makeLinker } from '../../src/mcp/links.ts';
 import { createMcpServer } from '../../src/mcp/server.ts';
@@ -435,4 +435,36 @@ test('beforeTool runs before every tool call, and its failure never fails the to
   expect(result.isError).toBeFalsy();
   expect(calls).toBe(1);
   await local.close();
+});
+
+test('a ref with several items: analysis covers every item, labelled, and waits until they are all captured', async () => {
+  const ref = await webFixture();
+  const { item } = await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://example.com/pricing' }, note: 'tiers' });
+  const dir = path.join(ref.dir, 'items', String(item.n));
+  await png(path.join(dir, 'capture', 'desktop.png'));
+  await fs.writeFile(path.join(dir, 'capture', 'page.md'), '# Pricing\nThree tiers');
+
+  // Item 2 is still queued, so the ref isn't ready.
+  expect(textOf(await call('list_pending'))).toMatch(/Not ready yet:\n#1 .* queued: waiting to be captured/);
+  await updateRef(ref.fm.id, r => { r.fm.items![0]!.capture = { state: 'done', updated: r.fm.added }; });
+  expect(textOf(await call('list_pending'))).toMatch(/1 ready to analyse:\n#1 stillpage .* · 2 items/);
+
+  const p1 = textOf(await call('get_ref_for_analysis', { ref: '1' }));
+  expect(p1).toContain('## This ref holds 2 items');
+  expect(p1).toContain('- item 2: https://example.com/pricing · note: tiers');
+  expect(p1).toContain('## item 2 capture/page.md\n\n# Pricing\nThree tiers');
+  expect(p1).toContain('1. item 1 · capture/desktop.png');
+  expect(p1).toContain('7. item 2 · capture/desktop.png');
+
+  const got = textOf(await call('get_ref', { ref: '1', include_media: false }));
+  expect(got).toContain('### Item 2: https://example.com/pricing');
+  expect(got).toContain('Item 2 capture files:');
+  expect(got).toContain('## More in this ref (2 items, files in items/<n>/)');
+});
+
+test('a further item that failed does not hold the ref back from analysis', async () => {
+  const ref = await webFixture();
+  await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://example.com/gone' } });
+  await updateRef(ref.fm.id, r => { r.fm.items![0]!.capture = { state: 'failed', error: 'gone', updated: r.fm.added }; });
+  expect(textOf(await call('list_pending'))).toMatch(/^1 ready to analyse:/);
 });

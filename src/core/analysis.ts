@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { LIGHTROOM_KEYS, SECTION_SPECS, TOOL_SETTINGS_FOR } from './categories.ts';
 import type { Category } from './categories.ts';
 import { FamilyNotFoundError, proposeFamily, readFamily } from './families.ts';
-import { readRef, writeRef } from './refStore.ts';
+import { readRef, updateRef } from './refStore.ts';
 import type { Ref } from './refStore.ts';
 import { Analysis } from './schema.ts';
 import type { AnalysisSnapshot, Family, RefFrontMatter, ToolSettings } from './schema.ts';
@@ -180,16 +180,17 @@ export async function saveAnalysis(id: number | string, input: unknown): Promise
     familyCreated = true;
   }
 
-  const next: Ref = { fm: applyAnalysis(ref.fm, analysis, family?.slug ?? ''), dir: ref.dir };
-  await writeRef(next);
+  const next = await updateRef(ref.fm.id, fresh => {
+    fresh.fm = applyAnalysis(fresh.fm, analysis, family?.slug ?? '');
+  });
   return { ok: true, ref: next, family, familyCreated };
 }
 
 export async function markForReanalysis(id: number | string): Promise<Ref> {
   const ref = await readRef(id);
-  const next: Ref = { fm: { ...ref.fm, status: 'pending' }, dir: ref.dir };
-  await writeRef(next);
-  return next;
+  return updateRef(ref.fm.id, fresh => {
+    fresh.fm.status = 'pending';
+  });
 }
 
 const BreakdownPatch = Analysis
@@ -232,23 +233,23 @@ export async function updateRefBreakdown(id: number | string, patch: BreakdownPa
   if (!parsed.success || errors.length) throw new AnalysisValidationError(errors);
 
   const { sections, tool_settings, ...flat } = parsed.data;
-  const fm: RefFrontMatter = structuredClone(ref.fm);
-  const locks: string[] = [];
-  for (const [key, value] of Object.entries(flat)) {
-    if (value === undefined) continue;
-    (fm as Record<string, unknown>)[key] = value;
-    locks.push(key);
-  }
-  if (tool_settings) {
-    fm.tool_settings = { ...fm.tool_settings, ...tool_settings } satisfies ToolSettings;
-    locks.push('tool_settings');
-  }
-  for (const [key, items] of Object.entries(sections ?? {})) {
-    fm.sections[key] = items;
-    locks.push(`sections.${key}`);
-  }
-  fm.locked_fields = [...new Set([...fm.locked_fields, ...locks])];
-  const next: Ref = { fm, dir: ref.dir };
-  await writeRef(next);
-  return next;
+  return updateRef(ref.fm.id, fresh => {
+    const fm: RefFrontMatter = structuredClone(fresh.fm);
+    const locks: string[] = [];
+    for (const [key, value] of Object.entries(flat)) {
+      if (value === undefined) continue;
+      (fm as Record<string, unknown>)[key] = value;
+      locks.push(key);
+    }
+    if (tool_settings) {
+      fm.tool_settings = { ...fm.tool_settings, ...tool_settings } satisfies ToolSettings;
+      locks.push('tool_settings');
+    }
+    for (const [key, items] of Object.entries(sections ?? {})) {
+      fm.sections[key] = items;
+      locks.push(`sections.${key}`);
+    }
+    fm.locked_fields = [...new Set([...fm.locked_fields, ...locks])];
+    fresh.fm = fm;
+  });
 }

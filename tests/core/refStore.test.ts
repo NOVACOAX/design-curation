@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  RefNotFoundError, createRef, editRef, findDuplicate, listRefs, normalizeUrl,
-  readRef, refDirName, refFiles, renameRef, slugify, trashRef, writeRef,
+  RefItemNotFoundError, RefNotFoundError, addRefItem, createRef, editRef, findDuplicate, itemDir, itemFiles, listRefs, normalizeUrl,
+  readRef, refDirName, refFiles, removeRefItem, renameRef, slugify, trashRef, updateRef, writeRef,
 } from '../../src/core/refStore.ts';
 import { paths } from '../../src/core/config.ts';
 import { closeIndex, counts, rebuildIndex, searchRefs } from '../../src/core/searchIndex.ts';
@@ -276,4 +276,94 @@ test('minimalRef survives a write and read', async () => {
   const dir = path.join(paths().refs, '0001-stillpage');
   await writeRef({ fm: minimalRef({ tags: ['a', 'b'] }), dir });
   expect((await readRef(1)).fm.tags).toEqual(['a', 'b']);
+});
+
+// --- Items: further designs in one ref -------------------------------------------
+
+test('addRefItem gives each item the next number and its own folder, and re-queues an analysed ref for analysis', async () => {
+  const ref = await stillpage();
+  const done = await readRef(ref.fm.id);
+  await writeRef({ ...done, fm: { ...done.fm, status: 'analysed' } });
+
+  const pricing = { kind: 'link', platform: 'website', url: 'https://stillpage.ai/pricing' } as const;
+  const { item } = await addRefItem(ref.fm.id, { source: pricing, note: '  The pricing table  ' });
+  const { item: second } = await addRefItem(ref.fm.id, { source: { ...pricing, url: 'https://stillpage.ai/about' } });
+
+  expect(item.n).toBe(2);
+  expect(item.note).toBe('The pricing table');
+  expect(second.n).toBe(3);
+  const saved = await readRef(ref.fm.id);
+  expect(saved.fm.items?.map(i => [i.n, i.source.url, i.capture.state])).toEqual([
+    [2, 'https://stillpage.ai/pricing', 'queued'],
+    [3, 'https://stillpage.ai/about', 'queued'],
+  ]);
+  expect(saved.fm.status).toBe('pending');
+  for (const n of [2, 3]) {
+    const files = itemFiles(saved, n);
+    expect(files.source).toBe(path.join(ref.dir, 'items', String(n), 'source'));
+    expect((await fs.stat(files.capture)).isDirectory()).toBe(true);
+  }
+  expect(itemDir(saved, 1)).toBe(ref.dir);
+});
+
+test('addRefItem puts the file in place before listing the item, and lists nothing when that fails', async () => {
+  const ref = await stillpage();
+  const upload = { kind: 'upload', platform: 'upload', file_name: 'shot.png', hash: 'abc' } as const;
+  await addRefItem(ref.fm.id, { source: upload }, async dir => fs.writeFile(path.join(dir, 'shot.png'), 'png'));
+  expect(await fs.readFile(path.join(ref.dir, 'items', '2', 'source', 'shot.png'), 'utf8')).toBe('png');
+
+  await expect(addRefItem(ref.fm.id, { source: upload }, async () => { throw new Error('disk full'); })).rejects.toThrow('disk full');
+  expect((await readRef(ref.fm.id)).fm.items?.map(i => i.n)).toEqual([2]);
+  await expect(fs.access(path.join(ref.dir, 'items', '3'))).rejects.toThrow();
+});
+
+test('removeRefItem moves the item folder to trash and never reuses its number', async () => {
+  const ref = await stillpage();
+  await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai/a' } });
+  await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai/b' } });
+
+  await removeRefItem(ref.fm.id, 3);
+  expect((await readRef(ref.fm.id)).fm.items?.map(i => i.n)).toEqual([2]);
+  const trashed = await fs.readdir(paths().trash);
+  expect(trashed.some(name => name.startsWith(`${path.basename(ref.dir)}--item-3-`))).toBe(true);
+
+  const { item } = await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai/c' } });
+  expect(item.n).toBe(3); // the folder went to trash, so 3 is free again on disk and in the list
+  await removeRefItem(ref.fm.id, 2);
+  await removeRefItem(ref.fm.id, 3);
+  expect((await readRef(ref.fm.id)).fm.items).toBeUndefined();
+
+  await expect(removeRefItem(ref.fm.id, 1)).rejects.toBeInstanceOf(RefItemNotFoundError);
+  await expect(removeRefItem(ref.fm.id, 9)).rejects.toBeInstanceOf(RefItemNotFoundError);
+});
+
+test('findDuplicate finds a link held as a further item', async () => {
+  const ref = await stillpage();
+  await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai/pricing' } });
+  expect(await findDuplicate({ url: 'https://www.stillpage.ai/pricing/?utm_source=x' })).toBe(ref.fm.id);
+  expect(await findDuplicate({ url: 'https://stillpage.ai/other' })).toBeNull();
+});
+
+test('changes made at the same moment as an item is added all land', async () => {
+  const ref = await stillpage();
+  const source = (url: string) => ({ source: { kind: 'link', platform: 'website', url } as const });
+  await Promise.all([
+    addRefItem(ref.fm.id, source('https://stillpage.ai/a')),
+    editRef(ref.fm.id, { tags: ['grid'] }, { lock: true }),
+    addRefItem(ref.fm.id, source('https://stillpage.ai/b')),
+    updateRef(ref.fm.id, r => { r.fm.user_notes = 'kept'; }),
+  ]);
+  const saved = await readRef(ref.fm.id);
+  expect(saved.fm.items?.map(i => i.source.url)).toEqual(['https://stillpage.ai/a', 'https://stillpage.ai/b']);
+  expect(saved.fm.tags).toEqual(['grid']);
+  expect(saved.fm.user_notes).toBe('kept');
+});
+
+test('the search card counts the items and the index searches their links and notes', async () => {
+  const ref = await stillpage();
+  await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://stillpage.ai/manifesto' }, note: 'serif ledes' });
+  const [card] = searchRefs({});
+  expect(card!.items).toBe(2);
+  expect(searchRefs({ query: 'manifesto' }).map(c => c.id)).toEqual([ref.fm.id]);
+  expect(searchRefs({ query: 'ledes' }).map(c => c.id)).toEqual([ref.fm.id]);
 });

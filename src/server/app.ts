@@ -17,7 +17,8 @@ import { CATEGORIES } from '../core/categories.ts';
 import { REPO_ROOT, authToken, paths, publicUrl } from '../core/config.ts';
 import { FamilyNotFoundError, acceptFamily, listFamilies, mergeFamilies, readFamily, renameFamily } from '../core/families.ts';
 import {
-  RefNotFoundError, createRef, editRef, findDuplicate, readRef, refFiles, renderBody, trashRef,
+  RefItemNotFoundError, RefNotFoundError, addRefItem, createRef, editRef, findDuplicate, itemDir, readRef, refFiles,
+  removeRefItem, renderBody, sameSource, trashRef,
 } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
 import { CategoryEnum } from '../core/schema.ts';
@@ -211,6 +212,62 @@ async function asValidation<T>(job: () => Promise<T>): Promise<T> {
   }
 }
 
+const isTrue = (value: string | File | undefined): boolean => ['1', 'true'].includes(text(value)?.toLowerCase() ?? '');
+
+type IncomingSource = {
+  source: Source;
+  /** What a duplicate would share: the link, or the uploaded file's hash. */
+  match: { url?: string; hash?: string };
+  /** The uploaded file, waiting in a temp folder to be moved into the ref. */
+  stash?: { file: string; name: string };
+  cleanUp: () => Promise<void>;
+};
+
+/** Reads the `file` or `url` of an import (plus `page_url` and a video range) into a source. */
+async function sourceFromForm(form: Record<string, string | File>): Promise<IncomingSource> {
+  const file = form.file instanceof File && (form.file.size > 0 || form.file.name) ? form.file : undefined;
+  const url = text(form.url);
+  if (!file === !url) throw badRequest('Send either a file or a url');
+  const pageUrl = text(form.page_url);
+  if (pageUrl) {
+    let parsedPage: URL | undefined;
+    try {
+      parsedPage = new URL(pageUrl);
+    } catch {
+      parsedPage = undefined;
+    }
+    if (parsedPage?.protocol !== 'http:' && parsedPage?.protocol !== 'https:') throw badRequest('page_url must be an http(s) link');
+  }
+  const range = parseRange(text(form.range_start), text(form.range_end));
+
+  if (url) {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw badRequest(`"${url}" is not a valid URL`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw badRequest('Only http and https links can be imported');
+    const source: Source = { kind: 'link', platform: detectSource(url).platform, url };
+    if (range) source.range = range;
+    return { source, match: { url }, cleanUp: async () => undefined };
+  }
+
+  const name = uploadName(file!);
+  const stash = await stashUpload(file!, name);
+  const cleanUp = () => fs.rm(stash.dir, { recursive: true, force: true });
+  try {
+    const hash = await sha256File(stash.file);
+    const source: Source = { kind: 'upload', platform: 'upload', file_name: name, hash };
+    if (pageUrl) source.page_url = pageUrl;
+    if (range) source.range = range;
+    return { source, match: { hash }, stash: { file: stash.file, name }, cleanUp };
+  } catch (error) {
+    await cleanUp();
+    throw error;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
@@ -237,17 +294,26 @@ async function readFrames(framesDir: string): Promise<FramesManifest | null> {
   }
 }
 
-async function refDetail(ref: Ref) {
+/** The media of item `n`, as links. Frame files in its manifest are relative to `base` inside the ref folder. */
+async function itemMedia(ref: Ref, n: number) {
   const dirName = path.basename(ref.dir);
-  const files = refFiles(ref);
+  const dir = itemDir(ref, n);
+  const base = n === 1 ? [] : ['items', String(n)];
+  const files = refFiles({ ...ref, dir });
   const source = await listFiles(files.source, name => name.endsWith('.info.json') || name.endsWith('.part'));
   return {
+    base: base.join('/'),
+    capture: (await listFiles(files.capture)).map(name => mediaUrl(dirName, ...base, 'capture', name)),
+    frames: await readFrames(files.frames),
+    source: source.map(name => mediaUrl(dirName, ...base, 'source', name)),
+  };
+}
+
+async function refDetail(ref: Ref) {
+  return {
     fm: ref.fm,
-    files: {
-      capture: (await listFiles(files.capture)).map(name => mediaUrl(dirName, 'capture', name)),
-      frames: await readFrames(files.frames),
-      source: source.map(name => mediaUrl(dirName, 'source', name)),
-    },
+    files: await itemMedia(ref, 1),
+    items: await Promise.all((ref.fm.items ?? []).map(async item => ({ n: item.n, files: await itemMedia(ref, item.n) }))),
     body: renderBody(ref.fm),
   };
 }
@@ -398,6 +464,12 @@ export function createApp(deps: AppDeps): Hono {
     if (family) query.family = family;
     const q = c.req.query('q');
     if (q) query.query = q;
+    const limit = c.req.query('limit');
+    if (limit !== undefined) {
+      const n = Number(limit);
+      if (!Number.isInteger(n) || n < 1) throw badRequest('limit must be a whole number above 0');
+      query.limit = n;
+    }
     const tags = (c.req.queries('tag') ?? []).filter(Boolean);
     if (tags.length) query.tags = tags;
     return c.json(searchRefs(query));
@@ -409,57 +481,21 @@ export function createApp(deps: AppDeps): Hono {
     const form = await formBody(c);
     const category = text(form.category);
     if (!category || !CategoryEnum.safeParse(category).success) throw badRequest('category is required and must be a known category');
-    const file = form.file instanceof File && (form.file.size > 0 || form.file.name) ? form.file : undefined;
-    const url = text(form.url);
-    if (!file === !url) throw badRequest('Send either a file or a url');
-    const pageUrl = text(form.page_url);
-    if (pageUrl) {
-      let parsedPage: URL | undefined;
-      try {
-        parsedPage = new URL(pageUrl);
-      } catch {
-        parsedPage = undefined;
-      }
-      if (parsedPage?.protocol !== 'http:' && parsedPage?.protocol !== 'https:') throw badRequest('page_url must be an http(s) link');
-    }
-    const range = parseRange(text(form.range_start), text(form.range_end));
-    const force = ['1', 'true'].includes(text(form.force)?.toLowerCase() ?? '');
+    const force = isTrue(form.force);
     const base = {
       category: CategoryEnum.parse(category),
       title: text(form.title),
       user_notes: text(form.note),
     };
 
-    let source: Source;
-    let stash: { dir: string; file: string } | undefined;
-    let fileName = '';
+    const incoming = await sourceFromForm(form);
     try {
-      if (file) {
-        fileName = uploadName(file);
-        stash = await stashUpload(file, fileName);
-        const hash = await sha256File(stash.file);
-        const existing = await findDuplicate({ hash });
-        if (existing !== null && !force) return c.json({ duplicateOf: existing }, 409);
-        source = { kind: 'upload', platform: 'upload', file_name: fileName, hash };
-        if (pageUrl) source.page_url = pageUrl;
-      } else {
-        let parsed: URL;
+      const existing = await findDuplicate(incoming.match);
+      if (existing !== null && !force) return c.json({ duplicateOf: existing }, 409);
+      const ref = await createRef({ ...base, source: incoming.source });
+      if (incoming.stash) {
         try {
-          parsed = new URL(url!);
-        } catch {
-          throw badRequest(`"${url}" is not a valid URL`);
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw badRequest('Only http and https links can be imported');
-        const existing = await findDuplicate({ url: url! });
-        if (existing !== null && !force) return c.json({ duplicateOf: existing }, 409);
-        source = { kind: 'link', platform: detectSource(url!).platform, url: url! };
-      }
-      if (range) source.range = range;
-
-      const ref = await createRef({ ...base, source });
-      if (stash) {
-        try {
-          await moveFile(stash.file, path.join(refFiles(ref).source, fileName));
+          await moveFile(incoming.stash.file, path.join(refFiles(ref).source, incoming.stash.name));
         } catch (error) {
           // Don't leave a ref that can never be captured.
           await trashRef(ref.fm.id).catch(() => undefined);
@@ -469,8 +505,46 @@ export function createApp(deps: AppDeps): Hono {
       queue.enqueue(ref.fm.id);
       return c.json({ id: ref.fm.id }, 201);
     } finally {
-      if (stash) await fs.rm(stash.dir, { recursive: true, force: true });
+      await incoming.cleanUp();
     }
+  });
+
+  // A further design (another page, image or video) added to a ref. A link or file already in this
+  // ref is refused; one held by a different ref is not, since the same page can belong to both.
+  app.post('/api/refs/:id/items', async c => {
+    const id = parseId(c.req.param('id'));
+    const ref = await readRef(id);
+    const form = await formBody(c);
+    const incoming = await sourceFromForm(form);
+    try {
+      const parts = [ref.fm.source, ...(ref.fm.items ?? []).map(item => item.source)];
+      if (parts.some(source => sameSource(source, incoming.match))) return c.json({ duplicateOf: id }, 409);
+      const stash = incoming.stash;
+      const { item } = await addRefItem(
+        id,
+        { source: incoming.source, note: text(form.note) },
+        stash && (sourceDir => moveFile(stash.file, path.join(sourceDir, stash.name))),
+      );
+      queue.emit('changed', id);
+      queue.enqueue(id);
+      return c.json({ id, n: item.n }, 201);
+    } finally {
+      await incoming.cleanUp();
+    }
+  });
+
+  app.delete('/api/refs/:id/items/:n', async c => {
+    const id = parseId(c.req.param('id'));
+    const n = Number(c.req.param('n'));
+    if (!Number.isInteger(n) || n < 2) throw badRequest('n must be the number of an added item (2 or more)');
+    try {
+      await removeRefItem(id, n);
+    } catch (error) {
+      if (error instanceof RefItemNotFoundError) throw new HTTPException(404, { message: error.message });
+      throw error;
+    }
+    queue.emit('changed', id);
+    return c.json({ ok: true });
   });
 
   app.get('/api/refs/:id', async c => c.json(await refDetail(await readRef(parseId(c.req.param('id'))))));
@@ -520,10 +594,10 @@ export function createApp(deps: AppDeps): Hono {
 
   app.post('/api/refs/:id/cookies', async c => {
     const ref = await readRef(parseId(c.req.param('id')));
-    const url = ref.fm.source.url;
-    if (!url) throw badRequest('This ref has no link to sign in to');
+    const urls = [ref.fm.source, ...(ref.fm.items ?? []).map(item => item.source)].flatMap(s => (s.url ? [s.url] : []));
+    if (!urls.length) throw badRequest('This ref has no link to sign in to');
     const body = await jsonBody(c, COOKIE_UPLOAD);
-    const hosts = [hostOf(url)];
+    const hosts = urls.map(hostOf);
     if (body.finalUrl !== undefined) {
       const finalHost = hostOf(body.finalUrl);
       if (!finalHost) throw badRequest('finalUrl is not a valid URL');

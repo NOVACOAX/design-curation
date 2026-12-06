@@ -100,7 +100,8 @@ For development, `pnpm run server` runs the server in the foreground until you s
 
 ## Daily use
 
-1. **Add refs** with **Add ref** in the header: drop files (jpg, png, webp, gif, heic, mp4, mov, webm), paste an image or link, or type a link. You pick the category. It's pre-selected where the source makes it obvious: YouTube is Videography, a website is Web.
+1. **Add refs** with **Add ref** in the header: drop files (jpg, png, webp, gif, heic, mp4, mov, webm), paste an image or link, or type links, one per line. You pick the category. It's pre-selected where the source makes it obvious: YouTube is Videography, a website is Web.
+   - **Several pages or files in one ref.** When you add more than one, **Keep together as one ref** is on: they become one ref, analysed as one design (the pages of a website, say). Turn it off to get one ref each. On a ref's page, **Add more** adds further pages, images or videos to it. Each item is captured on its own and shows in a strip above the media, where you can also remove one.
 2. **Analyse them.** In any Claude Code session, say **"analyse new refs"**. Claude reads each new ref, writes its breakdown and files it into a style family. The app updates while it works. New families stay *proposed* (◇) until you accept, rename or merge them on the family page.
 3. **Use them.** In any project, ask Claude for a ref by number, name or family. **Copy brief** on a ref's page copies the same markdown brief Claude gets. Motion Graphics refs also have **Style guide**, a brief shaped as a style guide for a motion project.
 

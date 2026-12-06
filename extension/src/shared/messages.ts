@@ -80,7 +80,8 @@ export type PanelInit = {
 };
 
 /** A panel's notes and category, kept by the worker while a snapshot or recording replaces that panel. */
-export type PanelCarry = { note: string; category: Category };
+/** `into`: the ref the replaced panel was set to add the save to, when not a new one. */
+export type PanelCarry = { note: string; category: Category; into?: number };
 
 /**
  * Panel iframe → the content script hosting it. Seen by the page too, so never anything secret (nor the nonce).

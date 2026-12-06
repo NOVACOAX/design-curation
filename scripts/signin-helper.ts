@@ -117,8 +117,11 @@ async function call(deps: SignInDeps, method: string, apiPath: string, body?: un
  */
 export async function runSignIn(id: number, deps: SignInDeps): Promise<void> {
   try {
-    const ref = (await call(deps, 'GET', `/api/refs/${id}`)) as { fm?: { source?: { url?: unknown } } };
-    const url = ref.fm?.source?.url;
+    type Part = { source?: { url?: unknown }; capture?: { state?: unknown } };
+    const ref = (await call(deps, 'GET', `/api/refs/${id}`)) as { fm?: Part & { items?: Part[] } };
+    // The item waiting for a sign-in, when it's a further page of the ref; else the ref's own link.
+    const waiting = (ref.fm?.items ?? []).find(item => item?.capture?.state === 'signin_needed');
+    const url = isHttpUrl(waiting?.source?.url) ? waiting.source.url : ref.fm?.source?.url;
     if (!isHttpUrl(url)) throw new Error('This ref has no link to sign in to');
 
     const finalUrl = await deps.openSignIn(url);

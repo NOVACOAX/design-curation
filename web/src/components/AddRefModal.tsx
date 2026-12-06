@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DragEvent, FormEvent, KeyboardEvent } from 'react';
 import { CATEGORIES, CATEGORY_LABELS } from '../../../src/core/categories.ts';
-import { createRef, detectSource, messageFor } from '../api.ts';
+import { addRefItem, createRef, detectSource, messageFor } from '../api.ts';
 import type { Category } from '../api.ts';
 
 /** What the modal opens with: dropped, pasted or "Open with" files, or a pasted link. */
@@ -9,6 +9,8 @@ export type ImportSeed = { files?: File[]; url?: string };
 
 type Props = {
   seed?: ImportSeed;
+  /** Set to add the files and links to this existing ref instead of making new ones. */
+  target?: { id: number; title: string };
   onClose: () => void;
   onCreated: (ids: number[]) => void;
   onOpenExisting: (id: number) => void;
@@ -82,7 +84,10 @@ type JobResult =
   | { state: 'duplicate'; duplicateOf: number }
   | { state: 'error'; message: string };
 
-export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props) {
+/** The http(s) links in the Links field, one per line (spaces between them work too). */
+const linesOf = (text: string): string[] => text.split(/\s+/).map(line => line.trim()).filter(Boolean);
+
+export function AddRefModal({ seed, target, onClose, onCreated, onOpenExisting }: Props) {
   const ids = useId();
   const panel = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -96,6 +101,9 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
   const [rangeEnd, setRangeEnd] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, JobResult>>({});
+  // Several items saved as one ref: the first makes it, the rest are added to it.
+  const [together, setTogether] = useState(true);
+  const [groupId, setGroupId] = useState<number | null>(target?.id ?? null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   // Escape and backdrop clicks are easy to hit by accident; ignore them while saving.
@@ -117,12 +125,14 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
 
   const singleVideo = files.length === 1 && fileKind(files[0]!) === 'video' ? files[0]! : null;
   const duration = useVideoDuration(singleVideo);
-  const showRange = singleVideo !== null && !url.trim() && duration !== null && duration > DENSE_SPAN_S;
-  const trimmedUrl = url.trim();
+  const links = linesOf(url);
+  const showRange = !target && singleVideo !== null && !links.length && duration !== null && duration > DENSE_SPAN_S;
+  const trimmedUrl = links[0] ?? '';
   const jobs: Job[] = [
+    ...links.map(link => ({ key: `url:${link}`, label: link, url: link })),
     ...files.map(file => ({ key: `file:${fileKey(file)}`, label: file.name, file })),
-    ...(trimmedUrl ? [{ key: `url:${trimmedUrl}`, label: trimmedUrl, url: trimmedUrl }] : []),
   ];
+  const grouped = target !== undefined || (together && jobs.length > 1);
   const savedIds = (all: Record<string, JobResult>) =>
     jobs.flatMap(job => { const r = all[job.key]; return r?.state === 'saved' ? [r.id] : []; });
 
@@ -145,7 +155,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
   // Focus the first field on open; Escape closes; focus returns to where it was.
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    panel.current?.querySelector<HTMLElement>(files.length ? 'select' : 'input[type="url"]')?.focus();
+    panel.current?.querySelector<HTMLElement>(files.length && !target ? 'select' : '.field__links')?.focus();
     const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') dismiss(); };
     document.addEventListener('keydown', onKey);
     return () => {
@@ -175,7 +185,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
       if (!pasted) return;
       event.preventDefault();
       if (pasted.files) addFiles(pasted.files);
-      if (pasted.url) setUrl(pasted.url);
+      if (pasted.url) setUrl(current => (current.trim() ? `${current.trim()}\n${pasted.url}` : pasted.url!));
     };
     document.addEventListener('paste', onPaste);
     return () => document.removeEventListener('paste', onPaste);
@@ -195,12 +205,22 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
         category: chosen,
         file: job.file,
         url: job.url,
-        title: jobs.length === 1 ? title.trim() || undefined : undefined,
+        title: jobs.length === 1 || grouped ? title.trim() || undefined : undefined,
         note: note.trim() || undefined,
         range: job.file ? range : undefined,
         force,
       });
       return result.created ? { state: 'saved', id: result.id } : { state: 'duplicate', duplicateOf: result.duplicateOf };
+    } catch (err) {
+      return { state: 'error', message: messageFor(err) };
+    }
+  };
+
+  /** Adds `job` to ref `id`. One already in that ref counts as saved: it's there either way. */
+  const saveItem = async (id: number, job: Job): Promise<JobResult> => {
+    try {
+      await addRefItem(id, { file: job.file, url: job.url, note: target ? note.trim() || undefined : undefined });
+      return { state: 'saved', id };
     } catch (err) {
       return { state: 'error', message: messageFor(err) };
     }
@@ -223,27 +243,40 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
     }
     setBusy(true);
     setError(null);
-    const chosen = await resolveCategory();
-    if (!chosen) {
+    const chosen = target ? null : await resolveCategory();
+    if (!target && !chosen) {
       setBusy(false);
       setError('Choose a category.');
       return;
     }
     let all = results;
+    let refId = groupId;
     for (const job of todo) {
       all = { ...all, [job.key]: { state: 'saving' } };
       setResults(all);
-      all = { ...all, [job.key]: await save(job, chosen, range, force) };
+      let result: JobResult;
+      if (grouped && refId !== null) {
+        result = await saveItem(refId, job);
+      } else {
+        result = await save(job, chosen!, job.file && jobs.length === 1 ? range : undefined, force);
+        if (grouped && result.state === 'saved') {
+          refId = result.id;
+          setGroupId(refId);
+        }
+      }
+      all = { ...all, [job.key]: result };
       setResults(all);
+      // Grouped, nothing more can be saved until the first item has made the ref.
+      if (grouped && refId === null) break;
     }
     setBusy(false);
-    if (jobs.every(job => all[job.key]?.state === 'saved')) onCreated(savedIds(all));
+    if (jobs.every(job => all[job.key]?.state === 'saved')) onCreated(grouped && refId !== null ? [refId] : savedIds(all));
   };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!jobs.length) return setError('Drop a file, choose one, or paste a link.');
-    if (trimmedUrl && !HTTP_URL.test(trimmedUrl)) return setError('Links must start with http:// or https://');
+    if (links.some(link => !HTTP_URL.test(link))) return setError('Links must start with http:// or https://');
     void run(jobs.filter(job => results[job.key]?.state !== 'saved'), false);
   };
 
@@ -277,7 +310,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
         onKeyDown={trapFocus}
       >
         <div className="modal__head">
-          <h2 id={`${ids}-heading`} className="modal__title">Add a ref</h2>
+          <h2 id={`${ids}-heading`} className="modal__title">{target ? `Add to “${target.title}”` : 'Add a ref'}</h2>
           <button type="button" className="icon-button" aria-label="Close" onClick={onClose}>×</button>
         </div>
 
@@ -320,18 +353,38 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
           </div>
 
           <div className="field">
-            <label htmlFor={`${ids}-url`}>Link</label>
-            <input
+            <label htmlFor={`${ids}-url`}>Links <span className="field__optional">one per line</span></label>
+            <textarea
               id={`${ids}-url`}
-              type="url"
+              className="field__links"
               inputMode="url"
               placeholder="https://"
               autoComplete="off"
+              spellCheck={false}
+              rows={Math.min(6, Math.max(1, url.split('\n').length))}
               value={url}
               onChange={event => setUrl(event.target.value)}
             />
+            {links.length > 1 && !files.length && (
+              <p className="field__help">Each page is captured on its own: screenshots, styles and text for every link.</p>
+            )}
           </div>
 
+          {!target && jobs.length > 1 && (
+            <label className="field field--check">
+              <input type="checkbox" checked={together} disabled={groupId !== null} onChange={event => setTogether(event.target.checked)} />
+              <span>
+                Keep together as one ref
+                <span className="field__help">
+                  {together
+                    ? `All ${jobs.length} are analysed as one design, like the pages of one site.`
+                    : `Each of the ${jobs.length} becomes its own ref.`}
+                </span>
+              </span>
+            </label>
+          )}
+
+          {!target && (
           <div className="field">
             <label htmlFor={`${ids}-category`}>Category</label>
             <select
@@ -343,8 +396,9 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
               {CATEGORIES.map(c => <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>)}
             </select>
           </div>
+          )}
 
-          {jobs.length <= 1 && (
+          {!target && (jobs.length <= 1 || grouped) && (
             <div className="field">
               <label htmlFor={`${ids}-title`}>Title <span className="field__optional">optional</span></label>
               <input id={`${ids}-title`} type="text" value={title} onChange={event => setTitle(event.target.value)} />
@@ -393,7 +447,12 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
                         <p className="import-problem__title">Already in your library</p>
                         <div className="import-problem__actions">
                           <button type="button" className="button" onClick={() => onOpenExisting(result.duplicateOf)}>Open it</button>
-                          <button type="button" className="button" disabled={busy} onClick={() => void run([job], true)}>Add anyway</button>
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={busy}
+                            onClick={() => void run(grouped ? jobs.filter(j => results[j.key]?.state !== 'saved') : [job], true)}
+                          >Add anyway</button>
                         </div>
                       </>
                     ) : (
@@ -410,7 +469,7 @@ export function AddRefModal({ seed, onClose, onCreated, onOpenExisting }: Props)
           <div className="modal__actions">
             <button type="button" className="button" onClick={onClose}>Cancel</button>
             <button type="submit" className="button button--ink" disabled={busy}>
-              {busy ? 'Saving…' : 'Save to library'}
+              {busy ? 'Saving…' : target ? 'Add to ref' : 'Save to library'}
             </button>
           </div>
         </form>

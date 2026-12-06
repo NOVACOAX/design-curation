@@ -2,13 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CATEGORY_LABELS, CATEGORY_ROUTES } from '../../../src/core/categories.ts';
 import {
-  ApiError, getBrief, getRef, messageFor, reanalyseRef, trashRef, updateRef, useRefetchOnEvents,
+  ApiError, getBrief, getRef, messageFor, reanalyseRef, removeRefItem, trashRef, updateRef, useRefetchOnEvents,
 } from '../api.ts';
 import type { FamilyWithMembers, LibraryEvent, RefDetail, RefFrontMatter, RefPatch } from '../api.ts';
+import { overallCapture } from '../../../src/core/captureState.ts';
+import { AddRefModal } from '../components/AddRefModal.tsx';
 import { AttachDrop, RetryAction, SignInAction } from '../components/CaptureActions.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ManualCopyDialog } from '../components/ManualCopyDialog.tsx';
 import { RefEditForm } from '../components/RefEditForm.tsx';
+import { ItemCarousel, ItemPanel, partsOf } from '../components/RefItems.tsx';
 import { RefMedia } from '../components/RefMedia.tsx';
 import { TagEditor } from '../components/TagEditor.tsx';
 import { SectionsFor } from '../sections/SectionsFor.tsx';
@@ -43,9 +46,14 @@ function webUrl(url: string | undefined): string | undefined {
   }
 }
 
+/** Where an item came from: the original post if there is one, else the link. */
+function sourceLinkOf(source: RefFrontMatter['source']): string | undefined {
+  return webUrl(source.original_post) ?? webUrl(source.url) ?? webUrl(source.page_url);
+}
+
 /** Where the ref came from: the original post if there is one, else the link. */
 export function sourceLink(fm: RefFrontMatter): string | undefined {
-  return webUrl(fm.source.original_post) ?? webUrl(fm.source.url) ?? webUrl(fm.source.page_url);
+  return sourceLinkOf(fm.source);
 }
 
 function hostOf(url: string | undefined): string | undefined {
@@ -83,6 +91,11 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
   const [trashError, setTrashError] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ text: string; button?: 'brief' | 'style-guide' } | null>(null);
   const [manualCopy, setManualCopy] = useState<{ title: string; text: string } | null>(null);
+  const [activeItem, setActiveItem] = useState(1);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<number | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   // Only the newest request may land, so a slow early response can't overwrite a newer one.
   const latest = useRef(0);
@@ -126,11 +139,15 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
   const { fm } = detail;
   const family = fm.family ? families.find(f => f.slug === fm.family) : undefined;
   const memberCount = family?.members.length ?? 0;
-  const link = sourceLink(fm);
-  const originalFile = detail.files.source.find(url => decodeURIComponent(url.split('/').at(-1) ?? '') === fm.source.file_name)
-    ?? detail.files.source[0];
+  const parts = partsOf(detail);
+  // The item on show. Past the last (as just after adding one), the newest; the first when it was removed.
+  const part = parts.find(p => p.n === activeItem) ?? (activeItem > parts.at(-1)!.n ? parts.at(-1)! : parts[0]!);
+  const link = sourceLinkOf(part.source);
+  const originalFile = part.files.source.find(url => decodeURIComponent(url.split('/').at(-1) ?? '') === part.source.file_name)
+    ?? part.files.source[0];
   const sourceHref = link ?? originalFile;
-  const host = hostOf(link) ?? (fm.source.kind === 'upload' ? 'upload' : undefined);
+  // The ref's own site, whichever item is on show.
+  const host = hostOf(sourceLink(fm)) ?? (fm.source.kind === 'upload' ? 'upload' : undefined);
   const platform = fm.source.kind === 'link' ? PLATFORM_LABELS[fm.source.platform] : undefined;
   const hasAnalysis = fm.status === 'analysed' || fm.analysed !== undefined;
 
@@ -169,6 +186,22 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
     }
   };
 
+  const removeItem = async (n: number) => {
+    setRemoveBusy(true);
+    setRemoveError(null);
+    try {
+      await removeRefItem(id, n);
+      setRemoving(null);
+      setActiveItem(1);
+      setFlash({ text: `Item ${n} removed` });
+      void load();
+    } catch (error) {
+      setRemoveError(messageFor(error));
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
   const trash = async () => {
     setTrashing(true);
     setTrashError(null);
@@ -201,14 +234,23 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
 
       <div className="hero">
         <div className="hero__media">
-          <RefMedia detail={detail} />
+          {parts.length > 1 ? (
+            <ItemCarousel fm={fm} parts={parts} active={part.n} onSelect={setActiveItem}>
+              <RefMedia fm={fm} files={part.files} state={part.capture.state} />
+            </ItemCarousel>
+          ) : (
+            <RefMedia fm={fm} files={part.files} state={part.capture.state} />
+          )}
           {sourceHref && (
             <p className="media__source">
               <a href={sourceHref} target="_blank" rel="noreferrer">
-                {link ? `Source · ${link.replace(/^https?:\/\/(www\.)?/, '')}` : `Original file · ${fm.source.file_name ?? 'download'}`}
+                {link ? `Source · ${link.replace(/^https?:\/\/(www\.)?/, '')}` : `Original file · ${part.source.file_name ?? 'download'}`}
                 <span aria-hidden="true"> ↗</span>
               </a>
             </p>
+          )}
+          {part.n > 1 && (
+            <ItemPanel id={id} part={part} onChanged={() => void load()} onRemove={() => { setRemoveError(null); setRemoving(part.n); }} />
           )}
         </div>
 
@@ -262,6 +304,9 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
                 {fm.status === 'analysed' && (
                   <button type="button" className="button" onClick={() => void reanalyse()}>Re-analyse</button>
                 )}
+                <button type="button" className="button" onClick={() => setAdding(true)} title="Add more pages, images or videos to this ref">
+                  Add more
+                </button>
                 <button type="button" className="button" onClick={() => setEditing(true)}>Edit</button>
                 <button type="button" className="button button--quiet" onClick={() => setConfirming(true)}>Delete</button>
               </div>
@@ -277,6 +322,33 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
 
       {manualCopy && (
         <ManualCopyDialog title={manualCopy.title} text={manualCopy.text} onClose={() => setManualCopy(null)} />
+      )}
+
+      {adding && (
+        <AddRefModal
+          target={{ id, title: fm.title }}
+          onClose={() => setAdding(false)}
+          onCreated={() => {
+            setAdding(false);
+            setActiveItem(Number.MAX_SAFE_INTEGER);
+            setFlash({ text: 'Added to this ref' });
+            void load();
+          }}
+          onOpenExisting={other => navigate(`/ref/${other}`)}
+        />
+      )}
+
+      {removing !== null && (
+        <ConfirmDialog
+          title={`Remove item ${removing}?`}
+          confirmLabel="Remove"
+          busy={removeBusy}
+          error={removeError}
+          onConfirm={() => void removeItem(removing)}
+          onCancel={() => { setRemoving(null); setRemoveError(null); }}
+        >
+          <p>Its files move to <code>library/trash/</code>. Nothing is deleted for good.</p>
+        </ConfirmDialog>
       )}
 
       {confirming && (
@@ -297,14 +369,17 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
 
 /** Stands in for the sections until the ref is captured and analysed. */
 function StatusPanel({ fm, withNotes, onChanged }: { fm: RefFrontMatter; withNotes: boolean; onChanged: () => void }) {
-  const state = fm.capture.state;
+  // The whole ref's state; a further item that failed is shown on that item, so it doesn't count here.
+  const overall = overallCapture(fm).state;
+  const state = overall === 'failed' && fm.capture.state !== 'failed' ? 'done' : overall;
+  const signInPart = [fm, ...(fm.items ?? [])].find(p => p.capture.state === 'signin_needed');
   let panel;
   if (state === 'signin_needed') {
     panel = (
       <div className="status-panel status-panel--alert">
         <h2 className="status-panel__title">Sign-in needed</h2>
         <p className="status-panel__text">
-          {hostOf(fm.source.url) ?? 'This site'} only shows this post to signed-in visitors.
+          {hostOf(signInPart?.source.url) ?? 'This site'} only shows this post to signed-in visitors.
         </p>
         <SignInAction id={fm.id} />
       </div>

@@ -38,6 +38,8 @@ Until the settings are saved, every action opens the settings page. It also open
 
 In an area selection, Esc cancels. A recording stops with Stop, Esc, or at 2:00.
 
+**Several pages in one ref.** The panel's **Save to** list offers *New ref* and the library's newest refs. Pick a ref to add the save to it as a further item; the category then comes from that ref. Saving the next page of a website within 2 hours of a save from the same site picks that ref for you, so saving page after page builds up one ref. Images, videos and posts on social sites always start on *New ref*.
+
 ## Tests
 
 - `pnpm test` runs the unit tests (`tests/extension/`).
@@ -66,3 +68,4 @@ Run this in your own Chrome on the Mac before calling a change to capture or rec
 15. At 125% page zoom, record an area. The clip matches the box.
 16. While recording in one tab, start Record area in another. The recording tab comes to the front with "Already recording in another tab."
 17. Do one save, wait 6+ minutes without touching the extension, then record 5 s of a silent animated page: the clip plays smoothly (not a frozen frame).
+18. Save a website's home page, then open another page on that site and press ⌥⇧S: **Save to** shows the first ref. Save: the panel says "Added to #N", and the ref's page in the app shows both pages in its item strip.

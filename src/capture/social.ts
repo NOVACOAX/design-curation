@@ -2,8 +2,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { BrowserContext } from 'playwright';
-import { refFiles, writeRef } from '../core/refStore.ts';
-import type { Ref } from '../core/refStore.ts';
 import { exportCookies, gotoSettled, isLoginWall, scrollThrough, withContext } from './browser.ts';
 import { CaptureError, downloadVideo } from './video.ts';
 
@@ -11,7 +9,7 @@ export type SocialCapture = {
   signinNeeded: boolean;
   videoFile?: string;
   imageFiles: string[];
-  /** From yt-dlp's info, when a video was downloaded. */
+  /** From yt-dlp's info when a video was downloaded, else from the page's og:title and author tags. */
   title?: string;
   uploader?: string;
 };
@@ -27,6 +25,9 @@ const EXTENSIONS: Record<string, string> = {
   'image/avif': 'avif',
 };
 
+/** Where to capture from and into: a link, and the folder of the ref (or of one of its items). */
+export type SocialTarget = { url: string; dir: string };
+
 type PageFacts = { ogImage?: string; title?: string; author?: string; images: string[] };
 
 function extensionFor(contentType: string | undefined, url: string): string {
@@ -36,14 +37,14 @@ function extensionFor(contentType: string | undefined, url: string): string {
   return fromUrl === 'jpeg' ? 'jpg' : (fromUrl ?? 'jpg');
 }
 
-async function readPageFacts(ctx: BrowserContext, ref: Ref): Promise<{ signinNeeded: true } | PageFacts> {
+async function readPageFacts(ctx: BrowserContext, target: SocialTarget): Promise<{ signinNeeded: true } | PageFacts> {
   const page = await ctx.newPage();
   try {
     try {
-      await gotoSettled(page, ref.fm.source.url!);
+      await gotoSettled(page, target.url);
     } catch (error) {
       const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
-      throw new CaptureError('unavailable', `Could not open ${ref.fm.source.url}: ${message}`);
+      throw new CaptureError('unavailable', `Could not open ${target.url}: ${message}`);
     }
     if (await isLoginWall(page)) return { signinNeeded: true };
     await scrollThrough(page); // lazy images only get their real size once they have been near the viewport
@@ -101,38 +102,31 @@ async function saveImages(ctx: BrowserContext, urls: string[], sourceDir: string
   return saved;
 }
 
-async function captureImages(ref: Ref): Promise<SocialCapture> {
+/** Saves the post's images; its title and author are returned for the pipeline to record. */
+async function captureImages(target: SocialTarget): Promise<SocialCapture> {
   return withContext(async ctx => {
-    const facts = await readPageFacts(ctx, ref);
+    const facts = await readPageFacts(ctx, target);
     if ('signinNeeded' in facts) return { signinNeeded: true, imageFiles: [] };
 
     const urls = [...new Set([facts.ogImage, ...facts.images].filter((u): u is string => Boolean(u)))];
-    const imageFiles = await saveImages(ctx, urls.slice(0, MAX_IMAGES + 5), refFiles(ref).source);
-
-    let changed = false;
-    if (facts.author && !ref.fm.source.author) {
-      ref.fm.source.author = facts.author;
-      changed = true;
-    }
-    const untitled = !ref.fm.title.trim() || ref.fm.title === 'Untitled';
-    if (facts.title && untitled && !ref.fm.locked_fields.includes('title')) {
-      ref.fm.title = facts.title;
-      changed = true;
-    }
-    if (changed) await writeRef(ref);
-    return { signinNeeded: false, imageFiles };
+    const imageFiles = await saveImages(ctx, urls.slice(0, MAX_IMAGES + 5), path.join(target.dir, 'source'));
+    return {
+      signinNeeded: false,
+      imageFiles,
+      ...(facts.title ? { title: facts.title } : {}),
+      ...(facts.author ? { uploader: facts.author } : {}),
+    };
   });
 }
 
 /** Video first (yt-dlp with the profile's cookies); a post with no video falls back to saving its images. */
-export async function captureSocial(ref: Ref): Promise<SocialCapture> {
-  const url = ref.fm.source.url;
-  if (!url) throw new CaptureError('other', 'This ref has no URL to capture');
+export async function captureSocial(target: SocialTarget): Promise<SocialCapture> {
+  const { url } = target;
 
   const cookieDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-cookies-'));
   try {
     const cookiesFile = await exportCookies(url, path.join(cookieDir, 'cookies.txt'));
-    const { file, info } = await downloadVideo(url, ref.dir, { cookiesFile });
+    const { file, info } = await downloadVideo(url, target.dir, { cookiesFile });
     return {
       signinNeeded: false,
       videoFile: file,
@@ -147,5 +141,5 @@ export async function captureSocial(ref: Ref): Promise<SocialCapture> {
   } finally {
     await fs.rm(cookieDir, { recursive: true, force: true });
   }
-  return captureImages(ref);
+  return captureImages(target);
 }

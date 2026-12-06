@@ -17,6 +17,14 @@ export type PanelView = {
   preview: HTMLElement;
   choice: HTMLElement;
   form: HTMLElement;
+  /**
+   * Where the save goes: a search box over the library's refs. Empty means a new ref; the chosen ref's id is in
+   * `picker.dataset.target`.
+   */
+  target: HTMLInputElement;
+  targetList: HTMLUListElement;
+  picker: HTMLElement;
+  chipRow: HTMLElement;
   chips: HTMLButtonElement[];
   notes: HTMLTextAreaElement;
   progress: HTMLElement;
@@ -55,13 +63,29 @@ export function buildView(doc: Document): PanelView {
       CHIP_LABELS[category],
     ]),
   );
+  const target = el(doc, 'input', {
+    type: 'search',
+    name: 'target',
+    role: 'combobox',
+    'aria-label': 'Save to',
+    'aria-autocomplete': 'list',
+    'aria-expanded': 'false',
+    'aria-controls': 'target-list',
+    autocomplete: 'off',
+    spellcheck: 'false',
+    placeholder: 'New ref · type to find one',
+  });
+  const targetList = el(doc, 'ul', { id: 'target-list', class: 'target-list', role: 'listbox', 'aria-label': 'Refs', hidden: true });
+  const picker = el(doc, 'div', { class: 'picker', 'data-target': '' }, [target, targetList]);
+  const chipRow = el(doc, 'div', { class: 'chips', role: 'group', 'aria-label': 'Category' }, chips);
   const notes = el(doc, 'textarea', { name: 'notes', rows: '3', placeholder: 'Notes (optional)', 'aria-label': 'Notes', spellcheck: 'true' });
   const bar = el(doc, 'div', { class: 'bar' });
   const progress = el(doc, 'div', { class: 'progress', hidden: true }, [bar]);
   const status = el(doc, 'div', { class: 'status', role: 'status', 'aria-live': 'polite' });
   const save = el(doc, 'button', { type: 'button', 'data-action': 'save' }, ['Save ↵']);
   const form = el(doc, 'div', { class: 'form' }, [
-    el(doc, 'div', { class: 'chips', role: 'group', 'aria-label': 'Category' }, chips),
+    el(doc, 'div', { class: 'target' }, [el(doc, 'span', { class: 'label', 'aria-hidden': 'true' }, ['Save to']), picker]),
+    chipRow,
     notes,
     progress,
     status,
@@ -80,7 +104,7 @@ export function buildView(doc: Document): PanelView {
       notice,
     ]),
   );
-  return { close, preview, choice, form, chips, notes, progress, bar, status, save, done, notice };
+  return { close, preview, choice, form, target, targetList, picker, chipRow, chips, notes, progress, bar, status, save, done, notice };
 }
 
 /** A page or link: its title (or address) and host. */

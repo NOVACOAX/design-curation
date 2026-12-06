@@ -4,13 +4,15 @@
 import type { Category } from '../../../src/core/categories.ts';
 import { detectSource } from '../../../src/capture/detect.ts';
 import { fetchMedia } from '../content/fetchMedia.ts';
-import { refUrl } from '../shared/api.ts';
-import type { SaveFields, SaveResult } from '../shared/api.ts';
+import { findRefs, lookupRef, refUrl } from '../shared/api.ts';
+import type { RecentRef, SaveFields, SaveResult } from '../shared/api.ts';
 import { getCategoryMemory, guessCategory, rememberCategory } from '../shared/categories.ts';
 import type { CategoryMemory, SaveKind } from '../shared/categories.ts';
 import { fileNameFor } from '../shared/mediaPlan.ts';
 import { deleteMedia, getMedia, putMedia } from '../shared/mediaStore.ts';
 import type { HostToPanel, OffscreenRequest, PageToBg, PanelCarry, PanelInit, PanelToHost, UploadProgress } from '../shared/messages.ts';
+import { defaultTarget, forgetSave, getRecentSaves, hostOf, rememberSave } from '../shared/recentSaves.ts';
+import type { RecentSave } from '../shared/recentSaves.ts';
 import { getSettings } from '../shared/settings.ts';
 import { rememberVideoSitePref } from '../shared/videoPref.ts';
 import { buildView, el, mediaPreview, pagePreview } from './panelView.ts';
@@ -36,6 +38,17 @@ export type PanelDeps = {
   rememberVideoChoice?: (choice: 'link' | 'file') => unknown;
   /** Hands the notes and category to the worker for the snapshot or recording panel that replaces this one. */
   carry?: (carry: PanelCarry & { for: 'image' | 'recording' }) => Promise<unknown>;
+  /** The library's refs matching a search (the newest for an empty one), offered under "Save to". */
+  findRefs?: (query: string) => Promise<RecentRef[]>;
+  /** A ref as the library has it now: null when it was deleted, undefined when the library couldn't say. */
+  lookupRef?: (id: number) => Promise<RecentRef | null | undefined>;
+  /** Forgets a remembered ref that turned out to be deleted. */
+  forgetSave?: (id: number) => unknown;
+  /** The refs this extension saved to lately, newest first: the last one from this site is picked for its next page. */
+  recentSaves?: RecentSave[];
+  /** Remembers the ref a save made or went into. */
+  rememberSave?: (save: RecentSave) => unknown;
+  now?: () => number;
 };
 
 const SAVED_CLOSE_MS = 3000;
@@ -73,6 +86,118 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
       fail(error);
     }
   };
+
+  // --- where the save goes: a new ref, or into a ref found by searching the library
+  let target: RecentRef | null = null;
+  let results: RecentRef[] = [];
+  let active = 0;
+  let listOpen = false;
+  let searches = 0;
+  const into = (): number | undefined => target?.id;
+  const label = (ref: RecentRef) => `#${ref.id} · ${ref.title}`;
+  const showTarget = () => {
+    view.picker.dataset.target = target ? String(target.id) : '';
+    if (!listOpen) view.target.value = target ? label(target) : '';
+    // A save added to a ref takes that ref's category, so the chips only matter for a new ref.
+    view.chipRow.hidden = target !== null;
+    view.notes.placeholder = target ? 'Note on this item (optional)' : 'Notes (optional)';
+  };
+  /** The list: "New ref", then the refs found. */
+  const showList = () => {
+    const entries = [null, ...results];
+    active = Math.min(active, entries.length - 1);
+    view.targetList.replaceChildren(...entries.map((ref, i) => {
+      const option = el(doc, 'li', { id: `target-option-${i}`, role: 'option', class: 'target-option', 'aria-selected': String(i === active) }, [
+        ref ? label(ref) : 'New ref',
+      ]);
+      // mousedown, not click: the search box must not lose focus (and close the list) first.
+      option.addEventListener('mousedown', event => {
+        event.preventDefault();
+        choose(ref);
+      });
+      return option;
+    }));
+    view.targetList.hidden = !listOpen;
+    view.target.setAttribute('aria-expanded', String(listOpen));
+    if (listOpen) view.target.setAttribute('aria-activedescendant', `target-option-${active}`);
+    else view.target.removeAttribute('aria-activedescendant');
+  };
+  const closeList = () => {
+    listOpen = false;
+    showList();
+    showTarget();
+  };
+  function choose(ref: RecentRef | null): void {
+    target = ref;
+    closeList();
+    view.notes.focus();
+  }
+  async function search(query: string): Promise<void> {
+    const mine = ++searches;
+    // A number ("12" or "#12") also finds that ref itself, which the text search doesn't.
+    const number = /^#?(\d+)$/.exec(query.trim());
+    const [found, byNumber] = await Promise.all([
+      (deps.findRefs?.(query) ?? Promise.resolve([])).catch(() => [] as RecentRef[]),
+      number ? (deps.lookupRef?.(Number(number[1])) ?? Promise.resolve(undefined)).catch(() => undefined) : undefined,
+    ]);
+    if (mine !== searches || saved) return;
+    results = byNumber ? [byNumber, ...found.filter(ref => ref.id !== byNumber.id)].slice(0, 6) : found;
+    // Typing aims at the first match; an empty search starts on the ref already chosen (or New ref).
+    active = query.trim() ? (results.length ? 1 : 0) : Math.max(0, results.findIndex(ref => ref.id === target?.id) + 1);
+    showList();
+  }
+  view.target.addEventListener('focus', () => {
+    listOpen = true;
+    view.target.select();
+    void search('');
+  });
+  view.target.addEventListener('input', () => {
+    listOpen = true;
+    void search(view.target.value.startsWith('#') && target && view.target.value === label(target) ? '' : view.target.value);
+  });
+  view.target.addEventListener('blur', closeList);
+  view.target.addEventListener('keydown', event => {
+    const count = results.length + 1;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!listOpen) {
+        listOpen = true;
+        void search(view.target.value);
+        return;
+      }
+      active = (active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
+      showList();
+    } else if (event.key === 'Enter' && listOpen) {
+      // Picks the highlighted entry; Enter in the notes is what saves.
+      event.preventDefault();
+      event.stopPropagation();
+      choose(active === 0 ? null : (results[active - 1] ?? null));
+    } else if (event.key === 'Escape' && listOpen) {
+      // Closes the list, not the panel.
+      event.preventDefault();
+      event.stopPropagation();
+      closeList();
+    }
+  });
+
+  // The ref a replaced panel was adding to comes first; else the last ref saved from this site, for its next page.
+  // A remembered ref may have been deleted since, so it's checked with the library before it's kept.
+  const preselect = init.carry?.into ?? defaultTarget(deps.recentSaves ?? [], { kind, tabUrl: init.tabUrl }, (deps.now ?? Date.now)());
+  if (preselect !== null) {
+    target = { id: preselect, title: `Ref #${preselect}` };
+    void (async () => {
+      const found = await (deps.lookupRef?.(preselect) ?? Promise.resolve(undefined)).catch(() => undefined);
+      if (target?.id !== preselect || saved) return;
+      if (found === null) {
+        target = null;
+        quietly(() => deps.forgetSave?.(preselect));
+      } else if (found) {
+        target = found;
+      }
+      showTarget();
+    })();
+  }
+  showTarget();
 
   // --- the category chips
   const showCategory = () => {
@@ -142,7 +267,13 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
   function replaceWith(message: 'snapshot-element' | 'record-element'): void {
     if (closing) return;
     closing = true;
-    const carry = { note: view.notes.value, category, for: message === 'record-element' ? ('recording' as const) : ('image' as const) };
+    const target = into();
+    const carry = {
+      note: view.notes.value,
+      category,
+      ...(target !== undefined && { into: target }),
+      for: message === 'record-element' ? ('recording' as const) : ('image' as const),
+    };
     void Promise.resolve()
       .then(() => deps.carry?.(carry))
       .catch(() => {})
@@ -196,6 +327,8 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     const save: PanelSave = { category };
     if (note) save.note = note;
     if (force) save.force = true;
+    const target = into();
+    if (target !== undefined) save.into = target;
     if (sendsLink()) {
       save.url = kind === 'video' ? init.tabUrl : (init.url ?? init.tabUrl);
     } else {
@@ -223,7 +356,9 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     busy = false;
     view.progress.hidden = true;
     if (result.kind === 'saved') return showSaved(result.id, request);
-    if (result.kind === 'duplicate') {
+    if (result.kind === 'duplicate' && request.into !== undefined) {
+      setStatus(`Already in #${result.id}`, '', [['Open', () => openRef(result.id)]]);
+    } else if (result.kind === 'duplicate') {
       setStatus(`Already in the library as #${result.id}`, '', [
         ['Open', () => openRef(result.id)],
         ['Save anyway', () => void save(true)],
@@ -237,7 +372,8 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
 
   function showSaved(id: number, request: PanelSave): void {
     saved = true;
-    quietly(() => deps.remember(kind, category));
+    if (request.into === undefined) quietly(() => deps.remember(kind, category));
+    quietly(() => deps.rememberSave?.({ id, host: hostOf(init.tabUrl), at: (deps.now ?? Date.now)() }));
     if (videoMode === 'link-or-file') quietly(() => deps.rememberVideoChoice?.(videoPick));
     // A file the offscreen uploader sent is gone from the store; one that stayed behind (a link was saved) goes now.
     if (captureId && !request.captureId) void deps.discard?.(captureId).catch(() => {});
@@ -247,7 +383,7 @@ export function panelController(doc: Document, init: PanelInit, deps: PanelDeps)
     view.form.hidden = true;
     view.choice.hidden = true;
     view.done.hidden = false;
-    view.done.replaceChildren(`Saved · #${id} · `, open);
+    view.done.replaceChildren(request.into !== undefined ? `Added to #${id} · ` : `Saved · #${id} · `, open);
     doc.body.classList.add('saved');
     closeTimer = setTimeout(() => deps.post({ type: 'close' }), SAVED_CLOSE_MS);
   }
@@ -516,6 +652,17 @@ export async function realDeps(init: PanelInit, channel: HostChannel): Promise<P
     loadCapture: async id => (await getMedia(id))?.blob ?? null,
     rememberVideoChoice: choice => rememberVideoSitePref(host, choice),
     carry: carry => chrome.runtime.sendMessage({ type: 'panel-carry', ...carry } satisfies PageToBg),
+    findRefs: async query => {
+      const settings = await getSettings();
+      return settings ? findRefs(settings, query) : [];
+    },
+    lookupRef: async id => {
+      const settings = await getSettings();
+      return settings ? lookupRef(settings, id) : undefined;
+    },
+    forgetSave,
+    recentSaves: await getRecentSaves().catch(() => []),
+    rememberSave,
   };
 }
 

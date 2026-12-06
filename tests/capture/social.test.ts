@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Server } from 'node:http';
 import sharp from 'sharp';
 import { startSiteServer } from './siteServer.ts';
+import type { Ref } from '../../src/core/refStore.ts';
 
 const mock = vi.hoisted(() => ({
   download: null as null | ((url: string, dir: string, opts: { cookiesFile?: string }) => Promise<unknown>),
@@ -53,12 +54,13 @@ afterAll(async () => {
 
 const newRef = (page: string) =>
   createRef({ category: 'graphic', source: { kind: 'link', platform: 'pinterest', url: `${base}/${page}` } });
+const target = (ref: Ref) => ({ url: ref.fm.source.url!, dir: ref.dir });
 
 describe('captureSocial', () => {
   test('a downloaded video wins and no browser page is opened', async () => {
     mock.download = async (_url, dir) => ({ file: path.join(dir, 'source', 'video.mp4'), info: {} });
     const ref = await newRef('post.html');
-    const r = await captureSocial(ref);
+    const r = await captureSocial(target(ref));
     expect(r).toEqual({ signinNeeded: false, videoFile: path.join(ref.dir, 'source', 'video.mp4'), imageFiles: [] });
     expect(mock.cookiesSeen).toMatch(/^# Netscape HTTP Cookie File/);
   }, 30_000);
@@ -69,7 +71,7 @@ describe('captureSocial', () => {
       info: { title: 'A post about type', uploader: '@studio' },
     });
     const ref = await newRef('post.html');
-    const r = await captureSocial(ref);
+    const r = await captureSocial(target(ref));
     expect(r).toEqual({
       signinNeeded: false,
       videoFile: path.join(ref.dir, 'source', 'video.mp4'),
@@ -81,18 +83,18 @@ describe('captureSocial', () => {
 
   test('yt-dlp asking for a login → signinNeeded', async () => {
     mock.download = async () => { throw new CaptureError('signin', 'login required'); };
-    expect(await captureSocial(await newRef('post.html'))).toEqual({ signinNeeded: true, imageFiles: [] });
+    expect(await captureSocial(target(await newRef('post.html')))).toEqual({ signinNeeded: true, imageFiles: [] });
   }, 30_000);
 
   test('other yt-dlp failures are rethrown', async () => {
     mock.download = async () => { throw new CaptureError('unavailable', 'gone'); };
-    await expect(captureSocial(await newRef('post.html'))).rejects.toThrow('gone');
+    await expect(captureSocial(target(await newRef('post.html')))).rejects.toThrow('gone');
   }, 30_000);
 
-  test('no video → saves og:image and large article images, fills author and title', async () => {
+  test('no video → saves og:image and large article images, returns author and title', async () => {
     mock.download = async () => { throw new CaptureError('no_video', 'No video formats found'); };
     const ref = await newRef('post.html');
-    const r = await captureSocial(ref);
+    const r = await captureSocial(target(ref));
     expect(r.signinNeeded).toBe(false);
     expect(r.videoFile).toBeUndefined();
     // og:image (cover.png) first, then wide.png; cover.png isn't repeated; small.png and the image outside main are skipped.
@@ -101,15 +103,16 @@ describe('captureSocial', () => {
     expect(widths).toEqual([800, 900]);
     for (const f of r.imageFiles) expect(path.dirname(f)).toBe(path.join(ref.dir, 'source'));
 
-    const saved = await readRef(ref.fm.id);
-    expect(saved.fm.source.author).toBe('Ada Designer');
-    expect(saved.fm.title).toBe('Warm editorial grid');
+    expect(r.uploader).toBe('Ada Designer');
+    expect(r.title).toBe('Warm editorial grid');
+    // Recording them is the pipeline's job, so the ref itself is untouched.
+    expect((await readRef(ref.fm.id)).fm.title).toBe('Untitled');
   }, 60_000);
 
   test('no video on a login page → signinNeeded and nothing saved', async () => {
     mock.download = async () => { throw new CaptureError('no_video', 'No video formats found'); };
     const ref = await newRef('gated.html');
-    expect(await captureSocial(ref)).toEqual({ signinNeeded: true, imageFiles: [] });
+    expect(await captureSocial(target(ref))).toEqual({ signinNeeded: true, imageFiles: [] });
     expect((await fs.readdir(path.join(ref.dir, 'source'))).filter(n => n.startsWith('image-'))).toEqual([]);
   }, 30_000);
 });

@@ -43,6 +43,7 @@ export function RefCard({ card, index, total, familyName }: Props) {
             </div>
           )}
           {badge && <span className={`ref-card__badge ref-card__badge--${badge.tone}`}>{badge.label}</span>}
+          {card.items && <span className="ref-card__count">{card.items} items</span>}
         </div>
         <div className="ref-card__body">
           <div className="ref-card__head">

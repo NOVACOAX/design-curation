@@ -4,8 +4,6 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { CAPTURE_TIMEOUTS } from '../core/config.ts';
-import { refFiles, writeRef } from '../core/refStore.ts';
-import type { Ref } from '../core/refStore.ts';
 import { CaptureError } from './video.ts';
 
 export type WhatshipsMeta = {
@@ -86,9 +84,9 @@ async function fetchText(url: string, accept: string): Promise<string> {
   return res.text();
 }
 
-export async function captureWhatships(ref: Ref): Promise<{ videoFile: string; meta: WhatshipsMeta }> {
-  const url = ref.fm.source.url;
-  if (!url) throw new CaptureError('other', 'This ref has no whatships URL');
+/** Downloads the page's video into `<dir>/source/`. The pipeline records `meta.original_post` and `meta.author`. */
+export async function captureWhatships(target: { url: string; dir: string }): Promise<{ videoFile: string; meta: WhatshipsMeta }> {
+  const { url } = target;
 
   const [html, markdown] = await Promise.all([
     fetchText(url, 'text/html'),
@@ -97,7 +95,7 @@ export async function captureWhatships(ref: Ref): Promise<{ videoFile: string; m
   const meta = parseWhatships(html, markdown);
   if (!meta.videoUrl) throw new CaptureError('no_video', 'No video URL found on the whatships page');
 
-  const sourceDir = refFiles(ref).source;
+  const sourceDir = path.join(target.dir, 'source');
   await fs.mkdir(sourceDir, { recursive: true });
   const videoFile = path.join(sourceDir, 'video.mp4');
   const partFile = `${videoFile}.part`;
@@ -118,8 +116,5 @@ export async function captureWhatships(ref: Ref): Promise<{ videoFile: string; m
     throw error;
   }
 
-  if (meta.original_post) ref.fm.source.original_post = meta.original_post;
-  if (meta.author) ref.fm.source.author = meta.author;
-  await writeRef(ref);
   return { videoFile, meta };
 }

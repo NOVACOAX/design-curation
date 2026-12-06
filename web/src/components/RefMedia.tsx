@@ -1,8 +1,19 @@
 import { useRef, useState } from 'react';
 import { refFileUrl } from '../api.ts';
-import type { RefDetail } from '../api.ts';
+import type { ItemFiles, RefFrontMatter } from '../api.ts';
 
-type Props = { detail: RefDetail };
+type Fm = Pick<RefFrontMatter, 'id' | 'slug' | 'title'>;
+type Props = {
+  fm: Fm;
+  /** The media of the item to show. */
+  files: ItemFiles;
+  /** That item's capture state, for the empty view. */
+  state: RefFrontMatter['capture']['state'];
+};
+
+/** A file inside the item's folder, named relative to it as frames.json does. */
+const itemFileUrl = (fm: Fm, files: ItemFiles, file: string): string =>
+  refFileUrl(fm, files.base ? `${files.base}/${file}` : file);
 
 /** What a website capture can hold, in switcher order. */
 const CAPTURE_VIEWS = [
@@ -24,9 +35,8 @@ export const formatTime = (s: number): string => {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
 };
 
-/** The hero's left column: website captures, a video with its frames, or the source images. */
-export function RefMedia({ detail }: Props) {
-  const { fm, files } = detail;
+/** The hero's left column: website captures, a video with its frames, or the source images, for one item. */
+export function RefMedia({ fm, files, state }: Props) {
   const captures = new Map(files.capture.map(url => [fileName(url), url]));
   const views = CAPTURE_VIEWS.flatMap(view => {
     const url = captures.get(view.file);
@@ -35,13 +45,13 @@ export function RefMedia({ detail }: Props) {
   const videos = files.source.filter(url => VIDEO.test(fileName(url)));
   const images = files.source.filter(url => IMAGE.test(fileName(url)));
 
-  if (views.length > 0) return <CaptureViews views={views} title={fm.title} />;
-  if (videos.length > 0) return <VideoWithFrames detail={detail} src={videos[0]!} />;
-  if (images.length > 0) return <ImageSet images={images} title={fm.title} />;
+  if (views.length > 0) return <CaptureViews key={files.base} views={views} title={fm.title} />;
+  if (videos.length > 0) return <VideoWithFrames key={files.base} fm={fm} files={files} src={videos[0]!} />;
+  if (images.length > 0) return <ImageSet key={files.base} images={images} title={fm.title} />;
   if (files.frames?.sparse.length) {
-    return <ImageSet images={files.frames.sparse.map(frame => refFileUrl(fm, frame.file))} title={fm.title} />;
+    return <ImageSet key={files.base} images={files.frames.sparse.map(frame => itemFileUrl(fm, files, frame.file))} title={fm.title} />;
   }
-  return <Thumb detail={detail} />;
+  return <Thumb key={files.base} fm={fm} files={files} state={state} />;
 }
 
 type View = { file: string; label: string; kind: 'image' | 'full' | 'video'; url: string };
@@ -73,9 +83,9 @@ function CaptureViews({ views, title }: { views: View[]; title: string }) {
   );
 }
 
-function VideoWithFrames({ detail, src }: { detail: RefDetail; src: string }) {
+function VideoWithFrames({ fm, files, src }: { fm: Fm; files: ItemFiles; src: string }) {
   const video = useRef<HTMLVideoElement>(null);
-  const frames = detail.files.frames?.sparse ?? [];
+  const frames = files.frames?.sparse ?? [];
   const seek = (t: number) => {
     if (video.current) video.current.currentTime = t;
   };
@@ -89,7 +99,7 @@ function VideoWithFrames({ detail, src }: { detail: RefDetail; src: string }) {
           {frames.map(frame => (
             <li key={frame.file}>
               <button type="button" className="frame" onClick={() => seek(frame.t)} aria-label={`Jump to ${formatTime(frame.t)}`}>
-                <img src={refFileUrl(detail.fm, frame.file)} alt="" loading="lazy" decoding="async" />
+                <img src={itemFileUrl(fm, files, frame.file)} alt="" loading="lazy" decoding="async" />
                 <span className="frame__time">{formatTime(frame.t)}</span>
               </button>
             </li>
@@ -129,7 +139,7 @@ function ImageSet({ images, title }: { images: string[]; title: string }) {
   );
 }
 
-const EMPTY_LABELS: Record<RefDetail['fm']['capture']['state'], string> = {
+const EMPTY_LABELS: Record<RefFrontMatter['capture']['state'], string> = {
   queued: 'Capturing…',
   capturing: 'Capturing…',
   signin_needed: 'Waiting for sign-in',
@@ -137,18 +147,18 @@ const EMPTY_LABELS: Record<RefDetail['fm']['capture']['state'], string> = {
   done: 'Nothing to show',
 };
 
-/** Nothing viewable yet (still capturing, or only HEIC): the card thumbnail, if there is one. */
-function Thumb({ detail }: { detail: RefDetail }) {
+/** Nothing viewable yet (still capturing, or only HEIC): the item's thumbnail, if there is one. */
+function Thumb({ fm, files, state }: Props) {
   const [missing, setMissing] = useState(false);
   return (
     <div className="media">
       <div className="media__stage media__stage--image">
         {missing ? (
           <div className="media__empty">
-            <span>{EMPTY_LABELS[detail.fm.capture.state]}</span>
+            <span>{EMPTY_LABELS[state]}</span>
           </div>
         ) : (
-          <img src={refFileUrl(detail.fm, 'thumb.webp')} alt={detail.fm.title} onError={() => setMissing(true)} />
+          <img src={itemFileUrl(fm, files, 'thumb.webp')} alt={fm.title} onError={() => setMissing(true)} />
         )}
       </div>
     </div>

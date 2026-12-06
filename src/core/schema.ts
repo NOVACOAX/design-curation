@@ -57,6 +57,21 @@ export const CaptureState = z.object({
 });
 export type CaptureState = z.infer<typeof CaptureState>;
 
+/**
+ * A further design held by a ref, after the first one (which is `source` and `capture` themselves).
+ * Its files live in `items/<n>/` inside the ref folder, laid out like the ref's own.
+ */
+export const RefItem = z.object({
+  n: z.number().int().min(2),
+  added: z.string(),
+  /** Found by capture (a page or post title), else unset. */
+  title: z.string().optional(),
+  note: z.string().optional(),
+  source: Source,
+  capture: CaptureState,
+});
+export type RefItem = z.infer<typeof RefItem>;
+
 const Sections = z.record(z.string(), z.array(z.string()));
 
 export const AnalysisSnapshot = z.object({
@@ -81,7 +96,10 @@ export const RefFrontMatter = z.object({
   added: z.string(),
   analysed: z.string().optional(),
   source: Source,
+  /** The first item's capture. `overallCapture` sums it up with the further items'. */
   capture: CaptureState,
+  /** Further designs in this ref (more pages of a site, more images or videos). */
+  items: z.array(RefItem).optional(),
   idea: z.string().optional(),
   family: z.string().optional(),
   tags: z.array(z.string()),

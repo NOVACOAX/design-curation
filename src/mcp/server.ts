@@ -11,9 +11,10 @@ import { CATEGORIES, CATEGORY_LABELS } from '../core/categories.ts';
 import { authToken, paths } from '../core/config.ts';
 import { FamilyNotFoundError, listFamilies, mergeFamilies, readFamily, renameFamily, updateFamily } from '../core/families.ts';
 import { loadGuide } from '../core/guide/loadGuide.ts';
-import { RefNotFoundError, listRefs, readRef, refFiles, renderBody } from '../core/refStore.ts';
+import { captureSettled, overallCapture } from '../core/captureState.ts';
+import { RefNotFoundError, itemDir, listRefs, readRef, refFiles, renderBody } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
-import type { Family } from '../core/schema.ts';
+import type { Family, Source } from '../core/schema.ts';
 import { counts, searchRefs } from '../core/searchIndex.ts';
 import type { RefCard } from '../core/searchIndex.ts';
 import { sliceTall, toModelJpeg } from '../capture/media.ts';
@@ -103,19 +104,31 @@ async function existing(files: string[]): Promise<string[]> {
 
 const hasExt = (set: Set<string>) => (file: string): boolean => set.has(path.extname(file).toLowerCase());
 
-async function readFramesManifest(ref: Ref): Promise<FramesManifest | undefined> {
+/** Item 1 is the ref folder itself; further items live in `items/<n>/`, laid out the same way. */
+type Part = { n: number; dir: string; source: Source; title?: string; note?: string };
+
+function partsOf(ref: Ref): Part[] {
+  return [
+    { n: 1, dir: ref.dir, source: ref.fm.source },
+    ...(ref.fm.items ?? []).map(item => ({ n: item.n, dir: itemDir(ref, item.n), source: item.source, title: item.title, note: item.note })),
+  ];
+}
+
+const partWhere = (part: Part): string => part.source.url ?? part.source.file_name ?? part.source.platform;
+
+async function readFramesManifest(dir: string): Promise<FramesManifest | undefined> {
   try {
-    return JSON.parse(await fs.readFile(path.join(refFiles(ref).frames, 'frames.json'), 'utf8')) as FramesManifest;
+    return JSON.parse(await fs.readFile(path.join(dir, 'frames', 'frames.json'), 'utf8')) as FramesManifest;
   } catch {
     return undefined;
   }
 }
 
-const fromRefDir = (ref: Ref, file: string): string => path.resolve(ref.dir, file);
+const fromDir = (dir: string, file: string): string => path.resolve(dir, file);
 const jpeg = (file: string): Pic['load'] => () => toModelJpeg(file);
 
-async function sourceImages(ref: Ref): Promise<string[]> {
-  return (await filesIn(refFiles(ref).source)).filter(hasExt(IMAGE_EXTENSIONS));
+async function sourceImages(dir: string): Promise<string[]> {
+  return (await filesIn(path.join(dir, 'source'))).filter(hasExt(IMAGE_EXTENSIONS));
 }
 
 async function sourceVideo(ref: Ref): Promise<string | undefined> {
@@ -128,21 +141,32 @@ async function keyImages(ref: Ref): Promise<Pic[]> {
   const shots = await existing([path.join(capture, 'desktop.png'), path.join(capture, 'mobile.png')]);
   if (shots.length) return shots.map(file => ({ label: path.basename(file), load: jpeg(file) }));
 
-  const manifest = await readFramesManifest(ref);
+  const manifest = await readFramesManifest(ref.dir);
   if (manifest) {
-    const [sheet] = await existing(manifest.sheets.map(s => fromRefDir(ref, s.file)));
-    const frames = await existing(manifest.sparse.map(f => fromRefDir(ref, f.file)));
+    const [sheet] = await existing(manifest.sheets.map(s => fromDir(ref.dir, s.file)));
+    const frames = await existing(manifest.sparse.map(f => fromDir(ref.dir, f.file)));
     const keys = frames.length > 2 ? [frames[Math.floor(frames.length / 3)], frames[Math.floor((2 * frames.length) / 3)]] : frames;
     const pics = [sheet, ...keys].filter((f): f is string => Boolean(f));
     if (pics.length) return pics.map(file => ({ label: path.basename(file), load: jpeg(file) }));
   }
 
-  return (await sourceImages(ref)).slice(0, GET_REF_IMAGES).map(file => ({ label: path.basename(file), load: jpeg(file) }));
+  return (await sourceImages(ref.dir)).slice(0, GET_REF_IMAGES).map(file => ({ label: path.basename(file), load: jpeg(file) }));
 }
 
 /** Every image for analysis, in the order the brief fixes. Built once; encoding happens per page. */
 async function analysisImages(ref: Ref): Promise<Pic[]> {
-  const { capture } = refFiles(ref);
+  const parts = partsOf(ref);
+  const pics: Pic[] = [];
+  for (const part of parts) {
+    const prefix = parts.length > 1 ? `item ${part.n} · ` : '';
+    for (const pic of await partImages(part.dir)) pics.push({ ...pic, label: prefix + pic.label });
+  }
+  return pics;
+}
+
+/** One item's images, in the order the brief fixes. */
+async function partImages(dir: string): Promise<Pic[]> {
+  const capture = path.join(dir, 'capture');
   const pics: Pic[] = [];
   for (const name of ['desktop.png', 'tablet.png', 'mobile.png']) {
     const file = path.join(capture, name);
@@ -165,18 +189,18 @@ async function analysisImages(ref: Ref): Promise<Pic[]> {
       // An unreadable full-page screenshot is skipped like a missing one.
     }
   }
-  const manifest = await readFramesManifest(ref);
+  const manifest = await readFramesManifest(dir);
   if (manifest) {
     for (const sheet of manifest.sheets) {
-      const file = fromRefDir(ref, sheet.file);
+      const file = fromDir(dir, sheet.file);
       if (await exists(file)) pics.push({ label: `contact sheet ${path.basename(file)}`, load: jpeg(file) });
     }
     for (const frame of manifest.sparse) {
-      const file = fromRefDir(ref, frame.file);
+      const file = fromDir(dir, frame.file);
       if (await exists(file)) pics.push({ label: `frame ${path.basename(file)} at ${frame.t}s`, load: jpeg(file) });
     }
   }
-  for (const file of await sourceImages(ref)) pics.push({ label: `source/${path.basename(file)}`, load: jpeg(file) });
+  for (const file of await sourceImages(dir)) pics.push({ label: `source/${path.basename(file)}`, load: jpeg(file) });
   return pics;
 }
 
@@ -194,25 +218,30 @@ async function renderPics(pics: Pic[]): Promise<{ images: Content; skipped: stri
 }
 
 async function pathsBlock(ref: Ref, link: Linker): Promise<string> {
-  const { source, capture, frames } = refFiles(ref);
   const lines = [
     'Download with curl -o <name> "<link>" when a file is needed locally.',
     `ref.md: ${link(path.join(ref.dir, 'ref.md'))}`,
   ];
-  const group = async (title: string, files: string[]) => {
-    if (files.length) lines.push(`${title}:`, ...files.map(f => `- ${link(f)}`));
-  };
-  await group('Source files', await filesIn(source));
-  await group('Capture files', await filesIn(capture));
-  await group('Frames', await filesIn(frames));
-  const scroll = path.join(capture, 'scroll.mp4');
-  if (await exists(scroll)) lines.push(`Scroll recording: ${link(scroll)}`);
+  const parts = partsOf(ref);
+  for (const part of parts) {
+    const label = (title: string) => (parts.length > 1 ? `Item ${part.n} ${title.toLowerCase()}` : title);
+    if (parts.length > 1) lines.push(`### Item ${part.n}: ${part.title ? `${part.title} · ` : ''}${partWhere(part)}`);
+    const group = (title: string, files: string[]) => {
+      if (files.length) lines.push(`${label(title)}:`, ...files.map(f => `- ${link(f)}`));
+    };
+    group('Source files', await filesIn(path.join(part.dir, 'source')));
+    group('Capture files', await filesIn(path.join(part.dir, 'capture')));
+    group('Frames', await filesIn(path.join(part.dir, 'frames')));
+    const scroll = path.join(part.dir, 'capture', 'scroll.mp4');
+    if (await exists(scroll)) lines.push(`${label('Scroll recording')}: ${link(scroll)}`);
+  }
   return lines.join('\n');
 }
 
 function sourceSummary(ref: Ref): string {
   const s = ref.fm.source;
-  return [s.platform, s.url ?? s.file_name, s.author && `by ${s.author}`].filter(Boolean).join(' · ');
+  const more = ref.fm.items?.length;
+  return [s.platform, s.url ?? s.file_name, s.author && `by ${s.author}`, more && `${more + 1} items`].filter(Boolean).join(' · ');
 }
 
 function familyMarkdown(family: Family, members: RefCard[]): string {
@@ -358,7 +387,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
   }, tool(async () => {
     const { refs, errors } = await listRefs();
     const waiting = refs.filter(r => r.fm.status !== 'analysed');
-    const ready = waiting.filter(r => r.fm.status === 'pending' && r.fm.capture.state === 'done');
+    const ready = waiting.filter(r => r.fm.status === 'pending' && captureSettled(r.fm));
     const blocked = waiting.filter(r => !ready.includes(r));
     const lines: string[] = [];
     if (ready.length) {
@@ -368,13 +397,13 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
     }
     if (blocked.length) {
       const reason = (r: Ref): string => {
-        const { state, error } = r.fm.capture;
+        const { state, error } = overallCapture(r.fm);
         if (state === 'queued') return 'waiting to be captured';
         if (state === 'capturing') return 'capture in progress';
         if (state === 'signin_needed') return 'sign-in needed (the user clicks "Sign in" on the ref in the app)';
         return `capture failed${error ? `: ${scrub(error)}` : ''}`;
       };
-      lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${r.fm.capture.state}: ${reason(r)}`));
+      lines.push('', 'Not ready yet:', ...blocked.map(r => `#${r.fm.id} ${r.fm.slug} — ${r.fm.title} · ${overallCapture(r.fm).state}: ${reason(r)}`));
     }
     if (errors.length) lines.push('', 'Unreadable ref folders (skipped):', ...errors.map(e => `${path.basename(e.dir)}: ${scrub(e.message)}`));
     return text(lines.join('\n'));
@@ -396,21 +425,35 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
 
     const parts: string[] = [];
     if (page === 1) {
-      const { capture } = refFiles(ref);
       const meta = {
         id: ref.fm.id, slug: ref.fm.slug, title: ref.fm.title, category: ref.fm.category, status: ref.fm.status,
         source: ref.fm.source, capture: ref.fm.capture, user_notes: ref.fm.user_notes, locked_fields: ref.fm.locked_fields,
+        ...(ref.fm.items?.length && { items: ref.fm.items }),
       };
       parts.push(await loadGuide(ref.fm.category));
       parts.push('## Source metadata', '```json', scrub(JSON.stringify(meta, null, 2)), '```');
-      try {
-        parts.push('## capture/styles.json', '```json', (await fs.readFile(path.join(capture, 'styles.json'), 'utf8')).trim(), '```');
-      } catch { /* no styles for this ref */ }
-      try {
-        const pageText = await fs.readFile(path.join(capture, 'page.md'), 'utf8');
-        const cut = pageText.length > PAGE_TEXT_CHARS;
-        parts.push('## capture/page.md', pageText.slice(0, PAGE_TEXT_CHARS) + (cut ? '\n[truncated at 3000 characters]' : ''));
-      } catch { /* no page text for this ref */ }
+      const refParts = partsOf(ref);
+      if (refParts.length > 1) {
+        parts.push(
+          `## This ref holds ${refParts.length} items`,
+          'They are one design seen in several places (pages of one site, screens, shots of one series): write a single analysis that covers what they share, and name the item when a detail belongs to only one. Image labels start with the item number.',
+          ...refParts.map(part => `- item ${part.n}: ${part.title ? `${part.title} · ` : ''}${partWhere(part)}${part.note ? ` · note: ${part.note}` : ''}`),
+        );
+      }
+      // Later items get less page text, so a ref with many pages stays readable.
+      const textLimit = refParts.length > 1 ? Math.max(800, Math.floor(PAGE_TEXT_CHARS * 2 / refParts.length)) : PAGE_TEXT_CHARS;
+      for (const part of refParts) {
+        const where = refParts.length > 1 ? `item ${part.n} ` : '';
+        const capture = path.join(part.dir, 'capture');
+        try {
+          parts.push(`## ${where}capture/styles.json`, '```json', (await fs.readFile(path.join(capture, 'styles.json'), 'utf8')).trim(), '```');
+        } catch { /* no styles for this item */ }
+        try {
+          const pageText = await fs.readFile(path.join(capture, 'page.md'), 'utf8');
+          const cut = pageText.length > textLimit;
+          parts.push(`## ${where}capture/page.md`, pageText.slice(0, textLimit) + (cut ? `\n[truncated at ${textLimit} characters]` : ''));
+        } catch { /* no page text for this item */ }
+      }
       const families = await listFamilies();
       parts.push('## Families (assign one by slug, or propose a new one)');
       parts.push(...(families.length

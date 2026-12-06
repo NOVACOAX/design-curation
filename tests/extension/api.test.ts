@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { checkConnection, refUrl, uploadRef } from '../../extension/src/shared/api.ts';
+import { checkConnection, findRefs, lookupRef, refUrl, uploadRef } from '../../extension/src/shared/api.ts';
+import { SAME_VISIT_MS, defaultTarget, withSave } from '../../extension/src/shared/recentSaves.ts';
 import type { SavePayload } from '../../extension/src/shared/api.ts';
 import { getSettings, isLocalServer, saveSettings } from '../../extension/src/shared/settings.ts';
 import type { Settings } from '../../extension/src/shared/settings.ts';
@@ -259,5 +260,59 @@ describe('settings', () => {
   test('a home server saved without a token still counts as not set up', async () => {
     store = { server: 'http://design.home', token: '' };
     expect(await getSettings()).toBeNull();
+  });
+});
+
+describe('saving into an existing ref', () => {
+  test('uploadRef with `into` posts to that ref\'s items and reads its answer', async () => {
+    const { xhr, form, result } = start({ category: 'web', url: 'https://site.test/pricing', note: 'tiers', into: 12 });
+    expect(xhr.url).toBe('http://design.home/api/refs/12/items');
+    expect(form.get('url')).toBe('https://site.test/pricing');
+    expect(form.get('note')).toBe('tiers');
+    xhr.respond(201, { id: 12, n: 3 });
+    expect(await result).toEqual({ kind: 'saved', id: 12 });
+  });
+
+  test('findRefs searches the library (the newest refs for no query), and gives none when the server is down', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify([{ id: 9, title: 'Site', slug: 'site' }, { nope: 1 }, { id: 4, title: 'B' }])));
+    expect(await findRefs(settings, '', 1, fetcher as unknown as typeof fetch)).toEqual([{ id: 9, title: 'Site' }]);
+    expect(fetcher).toHaveBeenCalledWith('http://design.home/api/refs?limit=1', { headers: { Authorization: 'Bearer secret' } });
+    await findRefs(settings, ' swiss grid ', 6, fetcher as unknown as typeof fetch);
+    expect(fetcher).toHaveBeenLastCalledWith('http://design.home/api/refs?limit=6&q=swiss+grid', { headers: { Authorization: 'Bearer secret' } });
+    const down = vi.fn(async () => { throw new TypeError('offline'); });
+    expect(await findRefs(settings, '', 3, down as unknown as typeof fetch)).toEqual([]);
+  });
+
+  test('lookupRef tells a deleted ref (null) from a server that couldn\'t say (undefined)', async () => {
+    const found = vi.fn(async () => new Response(JSON.stringify({ fm: { id: 7, title: 'Site home' } })));
+    expect(await lookupRef(settings, 7, found as unknown as typeof fetch)).toEqual({ id: 7, title: 'Site home' });
+    expect(found).toHaveBeenCalledWith('http://design.home/api/refs/7', { headers: { Authorization: 'Bearer secret' } });
+    const gone = vi.fn(async () => new Response('{"error":"not found"}', { status: 404 }));
+    expect(await lookupRef(settings, 51, gone as unknown as typeof fetch)).toBeNull();
+    const broken = vi.fn(async () => new Response('', { status: 502 }));
+    expect(await lookupRef(settings, 7, broken as unknown as typeof fetch)).toBeUndefined();
+    const down = vi.fn(async () => { throw new TypeError('offline'); });
+    expect(await lookupRef(settings, 7, down as unknown as typeof fetch)).toBeUndefined();
+  });
+});
+
+describe('defaultTarget', () => {
+  const now = 1_000_000_000;
+  const recent = [{ id: 4, host: 'other.test', at: now - 1000 }, { id: 7, host: 'site.test', at: now - 60_000 }];
+
+  test('the next page of a website goes into the ref last saved from that site', () => {
+    expect(defaultTarget(recent, { kind: 'page', tabUrl: 'https://www.site.test/about' }, now)).toBe(7);
+  });
+
+  test('not after the visit, not for another site, and not for images, videos or social posts', () => {
+    expect(defaultTarget(recent, { kind: 'page', tabUrl: 'https://site.test/about' }, now + SAME_VISIT_MS)).toBeNull();
+    expect(defaultTarget(recent, { kind: 'page', tabUrl: 'https://new.test/' }, now)).toBeNull();
+    expect(defaultTarget(recent, { kind: 'image', tabUrl: 'https://site.test/about' }, now)).toBeNull();
+    const dribbble = [{ id: 8, host: 'dribbble.com', at: now }];
+    expect(defaultTarget(dribbble, { kind: 'page', tabUrl: 'https://dribbble.com/shots/1' }, now)).toBeNull();
+  });
+
+  test('withSave puts the newest first and keeps one entry per ref', () => {
+    expect(withSave(recent, { id: 7, host: 'site.test', at: now }).map(s => s.id)).toEqual([7, 4]);
   });
 });

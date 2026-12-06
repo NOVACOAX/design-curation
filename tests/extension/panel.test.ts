@@ -41,6 +41,148 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('saving into an existing ref', () => {
+  const search = () => document.querySelector<HTMLInputElement>('input[name="target"]')!;
+  const picked = () => document.querySelector<HTMLElement>('.picker')!.dataset.target;
+  const options = () => [...document.querySelectorAll('[role="option"]')].map(o => o.textContent);
+  const listShown = () => !document.querySelector<HTMLElement>('[role="listbox"]')!.hidden;
+  const chipRow = () => document.querySelector<HTMLElement>('.chips')!;
+  const library = [{ id: 7, title: 'Site home' }, { id: 3, title: 'Poster' }];
+  const findRefs = vi.fn(async (query: string) => library.filter(ref => ref.title.toLowerCase().includes(query.toLowerCase())));
+
+  test('searching the library; picking a ref hides the category and saves into it', async () => {
+    const deps = setup(pageInit, { kind: 'saved', id: 7 }, { findRefs });
+    expect(picked()).toBe('');
+    search().focus();
+    await flush();
+    expect(listShown()).toBe(true);
+    expect(options()).toEqual(['New ref', '#7 · Site home', '#3 · Poster']);
+    search().value = 'post';
+    search().dispatchEvent(new Event('input'));
+    await flush();
+    expect(findRefs).toHaveBeenLastCalledWith('post');
+    expect(options()).toEqual(['New ref', '#3 · Poster']);
+    // Typing aims at the first match, so Enter picks it.
+    key(search(), 'Enter');
+    expect(picked()).toBe('3');
+    expect(search().value).toBe('#3 · Poster');
+    expect(listShown()).toBe(false);
+    expect(chipRow().hidden).toBe(true);
+    expect(document.activeElement).toBe(notes());
+    notes().value = 'the about page';
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ into: 3, note: 'the about page', url: pageInit.url });
+    expect(text()).toContain('Added to #7');
+    expect(deps.remember).not.toHaveBeenCalled();
+  });
+
+  test('arrow keys move through the list, Escape closes it without closing the panel, and New ref goes back', async () => {
+    const deps = setup(pageInit, undefined, { findRefs });
+    search().focus();
+    await flush();
+    key(search(), 'ArrowDown');
+    key(search(), 'ArrowDown');
+    expect(search().getAttribute('aria-activedescendant')).toBe('target-option-2');
+    const escape = key(search(), 'Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(listShown()).toBe(false);
+    expect(deps.post).not.toHaveBeenCalled();
+    key(search(), 'ArrowDown');
+    await flush();
+    key(search(), 'ArrowDown');
+    key(search(), 'Enter');
+    expect(picked()).toBe('7');
+    search().focus();
+    await flush();
+    // The list opens on the ref already chosen; the first entry goes back to a new ref.
+    expect(search().getAttribute('aria-activedescendant')).toBe('target-option-1');
+    document.querySelector<HTMLElement>('#target-option-0')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    expect(picked()).toBe('');
+    expect(chipRow().hidden).toBe(false);
+  });
+
+  test('the next page of a site saved a moment ago goes into that ref by default', async () => {
+    const now = 5_000_000;
+    const rememberSave = vi.fn();
+    const deps = setup(pageInit, { kind: 'saved', id: 7 }, {
+      findRefs,
+      lookupRef: async id => library.find(ref => ref.id === id) ?? null,
+      recentSaves: [{ id: 7, host: 'example.com', at: now - 60_000 }],
+      rememberSave,
+      now: () => now,
+    });
+    expect(picked()).toBe('7');
+    await flush();
+    expect(search().value).toBe('#7 · Site home');
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0]).toMatchObject({ into: 7 });
+    expect(rememberSave).toHaveBeenCalledWith({ id: 7, host: 'example.com', at: now });
+  });
+
+  test('a ref number finds that ref', async () => {
+    setup(pageInit, undefined, { findRefs, lookupRef: async id => (id === 3 ? { id: 3, title: 'Poster' } : null) });
+    search().focus();
+    search().value = '#3';
+    search().dispatchEvent(new Event('input'));
+    await flush();
+    expect(options()).toEqual(['New ref', '#3 · Poster']);
+  });
+
+  test('a remembered ref that was deleted is dropped and forgotten', async () => {
+    const now = 5_000_000;
+    const forgetSave = vi.fn();
+    const deps = setup(pageInit, { kind: 'saved', id: 42 }, {
+      findRefs,
+      lookupRef: async () => null,
+      forgetSave,
+      recentSaves: [{ id: 51, host: 'example.com', at: now - 60_000 }],
+      now: () => now,
+    });
+    await flush();
+    expect(picked()).toBe('');
+    expect(search().value).toBe('');
+    expect(chipRow().hidden).toBe(false);
+    expect(forgetSave).toHaveBeenCalledWith(51);
+    key(notes(), 'Enter');
+    await flush();
+    expect(deps.upload.mock.calls[0]![0].into).toBeUndefined();
+  });
+
+  test('a remembered ref is kept when the library can\'t be asked', async () => {
+    const now = 5_000_000;
+    setup(pageInit, undefined, {
+      lookupRef: async () => undefined,
+      recentSaves: [{ id: 7, host: 'example.com', at: now - 60_000 }],
+      now: () => now,
+    });
+    await flush();
+    expect(picked()).toBe('7');
+  });
+
+  test('a new ref is remembered for its site, so the next page can join it', async () => {
+    const rememberSave = vi.fn();
+    setup(pageInit, { kind: 'saved', id: 42 }, { rememberSave, now: () => 9 });
+    key(notes(), 'Enter');
+    await flush();
+    expect(rememberSave).toHaveBeenCalledWith({ id: 42, host: 'example.com', at: 9 });
+  });
+
+  test('a page already in the chosen ref offers Open only', async () => {
+    setup(pageInit, { kind: 'duplicate', id: 7 }, { findRefs });
+    search().focus();
+    await flush();
+    key(search(), 'ArrowDown');
+    key(search(), 'Enter');
+    key(notes(), 'Enter');
+    await flush();
+    expect(text()).toContain('Already in #7');
+    expect(button('Open')).toBeTruthy();
+    expect(button('Save anyway')).toBeUndefined();
+  });
+});
+
 describe('panelController', () => {
   test('focuses the notes and pre-picks the guessed category', () => {
     setup(pageInit);

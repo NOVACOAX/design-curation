@@ -24,6 +24,7 @@ You are writing the design breakdown of one ref, then saving it with `save_analy
 - Source metadata: title, author, description, platform.
 - Video: contact sheets are stamped with timestamps. Build the cut map from those timestamps (shot lengths in seconds), and say when a length is an estimate between two frames.
 - The current family list.
+- **A ref with several items** (the pages of one site, a series of shots): page 1 lists them, and every image label starts with its item number. They are one design seen in several places, so write one breakdown covering what they share; name the item when a detail belongs to just one ("the pricing page (item 2) adds a 4-column table").
 
 ## Families
 

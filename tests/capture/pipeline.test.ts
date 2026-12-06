@@ -1,13 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { closeIndex, searchRefs } from '../../src/core/searchIndex.ts';
-import { createRef, readRef, writeRef } from '../../src/core/refStore.ts';
+import { addRefItem, createRef, readRef, removeRefItem, writeRef } from '../../src/core/refStore.ts';
 import type { Ref } from '../../src/core/refStore.ts';
 import type { Category } from '../../src/core/categories.ts';
 import type { Source } from '../../src/core/schema.ts';
@@ -248,10 +247,13 @@ describe('link strategies (mocked)', () => {
   }, 30_000);
 
   test('whatships: the video file is framed and its title fills Untitled', async () => {
-    mock.captureWhatships.mockImplementation(async (ref: Ref) => {
-      const file = path.join(ref.dir, 'source', 'video.mp4');
+    mock.captureWhatships.mockImplementation(async (target: { dir: string }) => {
+      const file = path.join(target.dir, 'source', 'video.mp4');
       await fs.copyFile(clip, file);
-      return { videoFile: file, meta: { title: 'Figma — 3D Transforms', tags: [] } };
+      return {
+        videoFile: file,
+        meta: { title: 'Figma — 3D Transforms', tags: [], author: '@figma', original_post: 'https://x.com/figma/status/1' },
+      };
     });
     const ref = await createRef({
       category: 'motion',
@@ -262,13 +264,15 @@ describe('link strategies (mocked)', () => {
     expect(saved.fm.title).toBe('Figma — 3D Transforms');
     expect(saved.fm.slug).toBe('figma-3d-transforms');
     expect(saved.fm.capture.state).toBe('done');
+    expect(saved.fm.source.author).toBe('@figma');
+    expect(saved.fm.source.original_post).toBe('https://x.com/figma/status/1');
     const manifest = JSON.parse(await fs.readFile(path.join(saved.dir, 'frames', 'frames.json'), 'utf8'));
     expect(manifest.dense.length).toBeGreaterThan(0);
   }, 30_000);
 
   test('social video: the yt-dlp title and uploader fill Untitled and the author, unless locked', async () => {
-    mock.captureSocial.mockImplementation(async (ref: Ref) => {
-      const file = path.join(ref.dir, 'source', 'video.mp4');
+    mock.captureSocial.mockImplementation(async (target: { dir: string }) => {
+      const file = path.join(target.dir, 'source', 'video.mp4');
       await fs.copyFile(clip, file);
       return { signinNeeded: false, videoFile: file, imageFiles: [], title: 'A reel about type', uploader: '@studio' };
     });
@@ -290,40 +294,21 @@ describe('link strategies (mocked)', () => {
     expect(after.fm.source.author).toBe('@kept');
   }, 30_000);
 
-  test('the ref handed to whatships and social is read fresh, after the capturing write', async () => {
-    const seen: string[][] = [];
-    const strategy = async (ref: Ref) => {
-      seen.push(ref.fm.tags);
+  test('whatships and social capture into the folder of the item they are given', async () => {
+    const seen: { url: string; dir: string }[] = [];
+    mock.captureSocial.mockImplementation(async (target: { url: string; dir: string }) => {
+      seen.push(target);
       return { signinNeeded: true, imageFiles: [] };
-    };
-    mock.captureSocial.mockImplementation(strategy);
-    mock.captureWhatships.mockImplementation(async (ref: Ref) => {
-      seen.push(ref.fm.tags);
-      throw new Error('stop here');
     });
-    // The user edits ref.md on disk the moment the "capturing" write lands, before the strategy is called.
-    const editOnDisk = (ref: Ref) => {
-      let edited = false;
-      return () => {
-        if (edited) return;
-        edited = true;
-        const file = path.join(ref.dir, 'ref.md');
-        const text = readFileSync(file, 'utf8');
-        const changed = text.replace(/^tags: \[\]$/m, 'tags:\n  - edited-by-user');
-        expect(changed).not.toBe(text);
-        writeFileSync(file, changed);
-      };
-    };
-    const social = await createRef({ category: 'graphic', source: { kind: 'link', platform: 'pinterest', url: 'https://www.pinterest.com/pin/9/' } });
-    await runCapture(social.fm.id, { onChange: editOnDisk(social) });
-    const ships = await createRef({ category: 'motion', source: { kind: 'link', platform: 'whatships', url: 'https://whatships.com/videos/x/' } });
-    await runCapture(ships.fm.id, { onChange: editOnDisk(ships) });
-    expect(seen).toEqual([['edited-by-user'], ['edited-by-user']]);
+    const url = 'https://www.pinterest.com/pin/9/';
+    const social = await createRef({ category: 'graphic', source: { kind: 'link', platform: 'pinterest', url } });
+    await runCapture(social.fm.id);
+    expect(seen).toEqual([{ url, dir: social.dir }]);
   });
 
   test('social with images only: the first saved image becomes the thumb', async () => {
-    mock.captureSocial.mockImplementation(async (ref: Ref) => {
-      const file = path.join(ref.dir, 'source', 'image-01.png');
+    mock.captureSocial.mockImplementation(async (target: { dir: string }) => {
+      const file = path.join(target.dir, 'source', 'image-01.png');
       await fs.copyFile(png, file);
       return { signinNeeded: false, imageFiles: [file] };
     });
@@ -629,4 +614,127 @@ describe('attachFileToRef', () => {
     expect(await exists(path.join(ref.dir, 'thumb.webp'))).toBe(true);
     expect(mock.downloadVideo).toHaveBeenCalledTimes(1); // the attached file was used, not the link
   });
+});
+
+describe('refs holding several items', () => {
+  const desktopShot = async (_url: string, dir: string) => {
+    await fs.mkdir(path.join(dir, 'capture'), { recursive: true });
+    await fs.copyFile(png, path.join(dir, 'capture', 'desktop.png'));
+    await fs.writeFile(path.join(dir, 'capture', 'page.md'), `# Page at ${_url}\n`);
+    return { signinNeeded: false };
+  };
+  const page = (url: string) => ({ source: { kind: 'link', platform: 'website', url } as const });
+
+  test('each item is captured into its own folder, and a page title names the item, not the ref', async () => {
+    mock.captureWebsite.mockImplementation(desktopShot);
+    const ref = await linkRef('https://site.test/', 'web', 'My site');
+    await addRefItem(ref.fm.id, page('https://site.test/pricing'));
+    await runCapture(ref.fm.id);
+
+    expect(mock.captureWebsite.mock.calls.map(([url, dir]) => [url, dir])).toEqual([
+      ['https://site.test/', ref.dir],
+      ['https://site.test/pricing', path.join(ref.dir, 'items', '2')],
+    ]);
+    const saved = await readRef(ref.fm.id);
+    expect(saved.fm.title).toBe('My site');
+    expect(saved.fm.capture.state).toBe('done');
+    expect(saved.fm.items![0]!.capture.state).toBe('done');
+    expect(saved.fm.items![0]!.title).toBe('Page at https://site.test/pricing');
+    expect(await exists(path.join(ref.dir, 'items', '2', 'thumb.webp'))).toBe(true);
+  });
+
+  test('an item added to a captured ref is captured alone; one that fails leaves the ref usable', async () => {
+    mock.captureWebsite.mockImplementation(desktopShot);
+    const ref = await linkRef('https://site.test/');
+    await runCapture(ref.fm.id);
+    mock.captureWebsite.mockReset();
+    mock.captureWebsite.mockRejectedValue(new Error('page gone'));
+    await addRefItem(ref.fm.id, page('https://site.test/gone'));
+    await runCapture(ref.fm.id);
+
+    expect(mock.captureWebsite).toHaveBeenCalledTimes(1);
+    const saved = await readRef(ref.fm.id);
+    expect(saved.fm.capture.state).toBe('done');
+    expect(saved.fm.status).toBe('pending');
+    expect(saved.fm.items![0]!.capture).toMatchObject({ state: 'failed', error: 'page gone' });
+    expect(searchRefs({})[0]!.capture_state).toBe('failed');
+  });
+
+  test('an item removed while it waits is skipped', async () => {
+    mock.captureWebsite.mockImplementation(desktopShot);
+    const ref = await linkRef('https://site.test/');
+    await addRefItem(ref.fm.id, page('https://site.test/a'));
+    await removeRefItem(ref.fm.id, 2);
+    await runCapture(ref.fm.id);
+    expect(mock.captureWebsite).toHaveBeenCalledTimes(1);
+  });
+
+  test('an item added while its ref is capturing is captured in a second round', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    mock.captureWebsite.mockImplementationOnce(async (url: string, dir: string) => {
+      await gate;
+      return desktopShot(url, dir);
+    }).mockImplementation(desktopShot);
+    const ref = await linkRef('https://site.test/');
+    const queue = new CaptureQueue();
+    queue.enqueue(ref.fm.id);
+    await vi.waitFor(() => expect(mock.captureWebsite).toHaveBeenCalledTimes(1));
+    await addRefItem(ref.fm.id, page('https://site.test/late'));
+    queue.enqueue(ref.fm.id);
+    release();
+    await queue.whenIdle();
+
+    expect(mock.captureWebsite.mock.calls.map(([url]) => url)).toEqual(['https://site.test/', 'https://site.test/late']);
+    expect((await readRef(ref.fm.id)).fm.items![0]!.capture.state).toBe('done');
+  });
+
+  test('retry captures only the failed items when the first one is done', async () => {
+    mock.captureWebsite.mockImplementation(async (url: string, dir: string) => {
+      if (url.endsWith('/flaky')) throw new Error('flaky');
+      return desktopShot(url, dir);
+    });
+    const ref = await linkRef('https://site.test/');
+    await addRefItem(ref.fm.id, page('https://site.test/flaky'));
+    await addRefItem(ref.fm.id, page('https://site.test/fine'));
+    await runCapture(ref.fm.id);
+    expect((await readRef(ref.fm.id)).fm.items!.map(i => i.capture.state)).toEqual(['failed', 'done']);
+
+    mock.captureWebsite.mockClear();
+    mock.captureWebsite.mockImplementation(desktopShot);
+    const queue = new CaptureQueue();
+    queue.retry(ref.fm.id);
+    await vi.waitFor(async () => {
+      expect((await readRef(ref.fm.id)).fm.items!.map(i => i.capture.state)).toEqual(['done', 'done']);
+    });
+    await queue.whenIdle();
+
+    expect(mock.captureWebsite.mock.calls.map(([url]) => url)).toEqual(['https://site.test/flaky']);
+    expect((await readRef(ref.fm.id)).fm.capture.state).toBe('done');
+  });
+
+  test('resumeUnfinished picks up a ref whose only unfinished part is an item', async () => {
+    mock.captureWebsite.mockImplementation(desktopShot);
+    const ref = await linkRef('https://site.test/');
+    await runCapture(ref.fm.id);
+    await addRefItem(ref.fm.id, page('https://site.test/next'));
+    const queue = new CaptureQueue();
+    await resumeUnfinished(queue);
+    await queue.whenIdle();
+    expect((await readRef(ref.fm.id)).fm.items![0]!.capture.state).toBe('done');
+  });
+
+  test('an uploaded video added as an item gets its frames in its own folder', async () => {
+    const ref = await uploadRef('videography', png);
+    await addRefItem(
+      ref.fm.id,
+      { source: { kind: 'upload', platform: 'upload', file_name: 'clip.mp4' } },
+      dir => fs.copyFile(clip, path.join(dir, 'clip.mp4')),
+    );
+    await runCapture(ref.fm.id);
+    const manifest = JSON.parse(await fs.readFile(path.join(ref.dir, 'items', '2', 'frames', 'frames.json'), 'utf8'));
+    expect(manifest.sparse[0].file).toMatch(/^frames\//);
+    expect(await exists(path.join(ref.dir, 'items', '2', manifest.sparse[0].file))).toBe(true);
+    expect(await exists(path.join(ref.dir, 'frames', 'frames.json'))).toBe(false);
+  }, 30_000);
 });

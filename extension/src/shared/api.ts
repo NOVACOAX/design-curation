@@ -2,8 +2,11 @@ import type { Category } from '../../../src/core/categories.ts';
 import { isLocalServer } from './settings.ts';
 import type { Settings } from './settings.ts';
 
-/** The fields every save sends, whatever it carries. */
-export type SaveFields = { category: Category; note?: string; title?: string; force?: boolean; pageUrl?: string };
+/**
+ * The fields every save sends, whatever it carries. With `into`, the save is added to that ref as a
+ * further item (another page of a site, say) instead of making a new ref.
+ */
+export type SaveFields = { category: Category; note?: string; title?: string; force?: boolean; pageUrl?: string; into?: number };
 export type SavePayload = SaveFields & ({ url: string } | { file: Blob; fileName: string });
 
 export type SaveResult =
@@ -25,6 +28,46 @@ const authHeaders = (s: Settings): Record<string, string> => (s.token ? { Author
 /** The web app's page for a ref. */
 export function refUrl(s: Settings, id: number): string {
   return `${s.server}/ref/${id}`;
+}
+
+/** A ref to offer as a place to add a save to. */
+export type RecentRef = { id: number; title: string };
+
+/**
+ * The refs matching `query` (title, tags, notes, links…), or the newest when it's empty. Deleted refs are never
+ * among them: the server lists only what's in the library. Empty when the server can't be reached.
+ */
+export async function findRefs(s: Settings, query = '', limit = 6, fetcher: typeof fetch = fetch): Promise<RecentRef[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (query.trim()) params.set('q', query.trim());
+  try {
+    const res = await fetcher(`${s.server}/api/refs?${params}`, { headers: authHeaders(s) });
+    if (!res.ok) return [];
+    const cards: unknown = await res.json();
+    if (!Array.isArray(cards)) return [];
+    return cards.flatMap(card => {
+      const { id, title } = (card ?? {}) as { id?: unknown; title?: unknown };
+      return typeof id === 'number' && typeof title === 'string' ? [{ id, title }] : [];
+    }).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Ref `id` as it is now: null when the library no longer has it (it was deleted), undefined when the server
+ * couldn't say (unreachable), so the caller can keep what it had.
+ */
+export async function lookupRef(s: Settings, id: number, fetcher: typeof fetch = fetch): Promise<RecentRef | null | undefined> {
+  try {
+    const res = await fetcher(`${s.server}/api/refs/${id}`, { headers: authHeaders(s) });
+    if (res.status === 404) return null;
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as { fm?: { id?: unknown; title?: unknown } };
+    return typeof body.fm?.title === 'string' ? { id, title: body.fm.title } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Checks the address and token by reading the library's counts. */
@@ -68,7 +111,7 @@ export function uploadRef(
 
   return new Promise(resolve => {
     const xhr = opts.xhr ? opts.xhr() : new XMLHttpRequest();
-    xhr.open('POST', `${s.server}/api/refs`);
+    xhr.open('POST', p.into === undefined ? `${s.server}/api/refs` : `${s.server}/api/refs/${p.into}/items`);
     for (const [name, value] of Object.entries(authHeaders(s))) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = event => {
       if (event.lengthComputable && event.total > 0) opts.onProgress?.(event.loaded / event.total);

@@ -194,7 +194,7 @@ test('AddRefModal pre-selects Motion Graphics for whatships links', async () => 
     '/api/detect': () => ({ platform: 'whatships', defaultCategory: 'motion', strategy: 'whatships' }),
   });
   render(<AddRefModal {...modalProps()} />);
-  fireEvent.change(screen.getByLabelText('Link'), { target: { value: 'https://whatships.com/videos/figma-3d-transforms/' } });
+  fireEvent.change(screen.getByLabelText(/^Links/), { target: { value: 'https://whatships.com/videos/figma-3d-transforms/' } });
   await waitFor(() => expect(screen.getByLabelText('Category')).toHaveValue('motion'));
   const detectUrl = new URL(String(fetch.mock.calls[0]![0]), 'http://x');
   expect(detectUrl.searchParams.get('url')).toBe('https://whatships.com/videos/figma-3d-transforms/');
@@ -212,7 +212,7 @@ test('AddRefModal shows duplicate choice on 409', async () => {
   });
   const props = modalProps();
   render(<AddRefModal {...props} />);
-  fireEvent.change(screen.getByLabelText('Link'), { target: { value: 'https://example.com/?utm_source=x' } });
+  fireEvent.change(screen.getByLabelText(/^Links/), { target: { value: 'https://example.com/?utm_source=x' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
   expect(await screen.findByText('Already in your library')).toBeInTheDocument();
   expect(posts[0]!.get('url')).toBe('https://example.com/?utm_source=x');
@@ -255,6 +255,69 @@ test('AddRefModal sends file, title, note and category', async () => {
   expect(sent!.has('range_start')).toBe(false);
 });
 
+test('AddRefModal keeps several links and files together as one ref by default', async () => {
+  const created: FormData[] = [];
+  const added: FormData[] = [];
+  mockFetch({
+    '/api/detect': () => ({ platform: 'website', defaultCategory: 'web', strategy: 'website' }),
+    'POST /api/refs': init => { created.push(init!.body as FormData); return json({ id: 12 }, 201); },
+    'POST /api/refs/12/items': init => { added.push(init!.body as FormData); return json({ id: 12, n: added.length + 1 }, 201); },
+  });
+  const props = modalProps();
+  render(<AddRefModal {...props} seed={{ files: [new File(['x'], 'detail.png', { type: 'image/png' })] }} />);
+  fireEvent.change(screen.getByLabelText(/^Links/), { target: { value: 'https://site.test/\nhttps://site.test/pricing\n' } });
+  expect(screen.getByLabelText(/Keep together as one ref/)).toBeChecked();
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'web' } });
+  fireEvent.change(screen.getByLabelText(/Title/), { target: { value: 'Site' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
+
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([12]));
+  expect(created).toHaveLength(1);
+  expect(created[0]!.get('url')).toBe('https://site.test/');
+  expect(created[0]!.get('title')).toBe('Site');
+  expect(added.map(f => f.get('url') ?? (f.get('file') as File).name)).toEqual(['https://site.test/pricing', 'detail.png']);
+});
+
+test('AddRefModal makes one ref each when "Keep together" is off', async () => {
+  let next = 20;
+  mockFetch({ 'POST /api/refs': () => json({ id: next++ }, 201) });
+  const props = modalProps();
+  render(<AddRefModal {...props} />);
+  fireEvent.change(screen.getByLabelText(/^Links/), { target: { value: 'https://a.test/ https://b.test/' } });
+  fireEvent.click(screen.getByLabelText(/Keep together as one ref/));
+  fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'web' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save to library' }));
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([20, 21]));
+});
+
+test('AddRefModal adds to an existing ref without asking for a category', async () => {
+  const added: FormData[] = [];
+  mockFetch({
+    'POST /api/refs/5/items': init => {
+      added.push(init!.body as FormData);
+      return added.length === 1 ? json({ id: 5, n: 2 }, 201) : json({ duplicateOf: 5 }, 409);
+    },
+  });
+  const props = modalProps();
+  render(<AddRefModal {...props} target={{ id: 5, title: 'Stillpage' }} />);
+  expect(screen.getByRole('dialog', { name: 'Add to “Stillpage”' })).toBeInTheDocument();
+  expect(screen.queryByLabelText('Category')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/^Links/), { target: { value: 'https://site.test/about\nhttps://site.test/' } });
+  fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'the footer' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add to ref' }));
+  // One already in the ref counts as there.
+  await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([5]));
+  expect(added.map(f => [f.get('url'), f.get('note')])).toEqual([
+    ['https://site.test/about', 'the footer'],
+    ['https://site.test/', 'the footer'],
+  ]);
+});
+
+test('a card says how many items its ref holds', () => {
+  render(<MemoryRouter><RefCard card={{ ...card, items: 3 }} index={1} total={1} /></MemoryRouter>);
+  expect(screen.getByText('3 items')).toBeInTheDocument();
+});
+
 test('pasting a link outside inputs opens AddRefModal pre-filled', async () => {
   mockFetch({
     '/api/stats': () => stats,
@@ -268,7 +331,7 @@ test('pasting a link outside inputs opens AddRefModal pre-filled', async () => {
   paste.clipboardData = { files: [], items: [], getData: (t: string) => (t === 'text/plain' ? ' https://youtu.be/abc ' : '') };
   act(() => { document.body.dispatchEvent(paste); });
   const dialog = await screen.findByRole('dialog', { name: 'Add a ref' });
-  expect(within(dialog).getByLabelText('Link')).toHaveValue('https://youtu.be/abc');
+  expect(within(dialog).getByLabelText(/^Links/)).toHaveValue('https://youtu.be/abc');
   await waitFor(() => expect(within(dialog).getByLabelText('Category')).toHaveValue('videography'));
 });
 

@@ -48,9 +48,10 @@ function analysed(analysis: Analysis, overrides: Partial<RefFrontMatter> = {}): 
   });
 }
 
-const detail = (fm: RefFrontMatter, files: Partial<RefDetail['files']> = {}): RefDetail => ({
+const detail = (fm: RefFrontMatter, files: Partial<RefDetail['files']> = {}, items: RefDetail['items'] = []): RefDetail => ({
   fm,
-  files: { capture: [], frames: null, source: [], ...files },
+  files: { base: '', capture: [], frames: null, source: [], ...files },
+  items,
   body: '',
 });
 
@@ -472,4 +473,101 @@ test('search sends the query and filters', async () => {
     expect(last.get('category')).toBe('photography');
   });
   expect(screen.getByRole('searchbox', { name: 'Search' })).toHaveValue('grain');
+});
+
+function renderTwoItems(routes: Record<string, () => unknown> = {}) {
+  const fm = minimalRef({
+    id: 3,
+    slug: 'site',
+    title: 'Site',
+    category: 'web',
+    source: { kind: 'link', platform: 'website', url: 'https://site.test/' },
+    capture: { state: 'done', updated: '2026-11-13T09:05:00.000Z' },
+    items: [
+      {
+        n: 2,
+        added: '2026-11-13T09:06:00.000Z',
+        title: 'Pricing',
+        note: 'The tier table',
+        source: { kind: 'link', platform: 'website', url: 'https://site.test/pricing' },
+        capture: { state: 'failed', error: 'Page gone', updated: '2026-11-13T09:07:00.000Z' },
+      },
+    ],
+  });
+  const media = (base: string) => [`/media/0003-site/${base}capture/desktop.png`];
+  const fetch = mockFetch({
+    '/api/refs/3': () => detail(fm, { capture: media('') }, [
+      { n: 2, files: { base: 'items/2', capture: media('items/2/'), frames: null, source: [] } },
+    ]),
+    ...routes,
+  });
+  renderDetail(3);
+  return { fetch, media, shown: () => screen.getByRole('img', { name: /Site, desktop capture/ }).getAttribute('src') };
+}
+
+const progressBar = () => document.querySelector('.item-tab__progress');
+
+test('a ref with several items shows them as a strip, each with its own media, and can remove an added one', async () => {
+  const { fetch, media, shown } = renderTwoItems({ 'DELETE /api/refs/3/items/2': () => ({ ok: true }) });
+
+  const carousel = await screen.findByRole('region', { name: '2 items in this ref' });
+  const tabs = within(within(carousel).getByRole('list', { name: 'Items' })).getAllByRole('button');
+  expect(tabs.map(tab => tab.textContent)).toEqual(['1site.test', '2/pricingFailed']);
+  expect(shown()).toBe(media('')[0]);
+
+  fireEvent.click(tabs[1]!);
+  expect(shown()).toBe(media('items/2/')[0]);
+  expect(screen.getByText('The tier table')).toBeInTheDocument();
+  expect(screen.getByText('Page gone')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Source · site\.test\/pricing/ })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Remove item 2 from this ref' }));
+  fireEvent.click(within(screen.getByRole('alertdialog', { name: 'Remove item 2?' })).getByRole('button', { name: 'Remove' }));
+  await waitFor(() => expect(calls(fetch, 'DELETE', '/api/refs/3/items/2')).toHaveLength(1));
+});
+
+test('the items play as a carousel that moves on by itself, holds under the pointer, and stops once the user steps', async () => {
+  const { media, shown } = renderTwoItems();
+  await screen.findByRole('region', { name: '2 items in this ref' });
+  expect(screen.getByText('1 / 2')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Pause' })).toHaveAttribute('aria-pressed', 'true');
+
+  // The bar on the shown item is the clock: when it fills, the next item shows.
+  fireEvent.animationEnd(progressBar()!);
+  expect(shown()).toBe(media('items/2/')[0]);
+  expect(screen.getByText('2 / 2')).toBeInTheDocument();
+
+  // The pointer on the media holds it.
+  const slide = screen.getByRole('group', { name: 'Item 2 of 2' });
+  fireEvent.pointerEnter(slide);
+  expect(progressBar()).toHaveAttribute('data-running', 'false');
+  fireEvent.pointerLeave(slide);
+  expect(progressBar()).toHaveAttribute('data-running', 'true');
+
+  // Stepping through by hand stops it for good; Play starts it again.
+  fireEvent.click(screen.getByRole('button', { name: 'Next item' }));
+  expect(shown()).toBe(media('')[0]);
+  expect(progressBar()).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+  expect(progressBar()).toHaveAttribute('data-running', 'true');
+});
+
+test('the carousel doesn\'t play by itself for someone who asked for reduced motion', async () => {
+  const matchMedia = vi.fn((query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('matchMedia', matchMedia);
+  try {
+    renderTwoItems();
+    await screen.findByRole('region', { name: '2 items in this ref' });
+    expect(screen.getByRole('button', { name: 'Play' })).toHaveAttribute('aria-pressed', 'false');
+    expect(progressBar()).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('"Add more" opens the add dialog for this ref', async () => {
+  mockFetch({ '/api/refs/2': () => detail(photo) });
+  renderDetail(2);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add more' }));
+  expect(screen.getByRole('dialog', { name: 'Add to “Winter Window”' })).toBeInTheDocument();
 });

@@ -23,7 +23,39 @@
 .page-title { margin: 0 0 4px; font-size: var(--text-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.target { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.target .label { flex: none; padding-top: 6px; }
+.picker { flex: 1; min-width: 0; }
+.picker input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  font-size: var(--text-ui);
+  text-overflow: ellipsis;
+}
+.picker input::placeholder { color: var(--mute); }
+.picker input:focus { border-color: var(--ink); outline: none; }
+.target-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: var(--rule);
+  border-top: 0;
+  background: var(--card);
+}
+.target-list[hidden] { display: none; }
+.target-option {
+  padding: 5px 8px;
+  font-size: var(--text-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.target-option:first-child { color: var(--mute); }
+.target-option[aria-selected="true"] { background: var(--ink); color: var(--paper); }
 .chips, .choice { display: flex; gap: 4px; }
+.chips[hidden] { display: none; }
 .choice[hidden], .form[hidden], .done[hidden], .progress[hidden] { display: none; }
 .chip, .option {
   flex: 1 1 auto;

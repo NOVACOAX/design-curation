@@ -31,12 +31,12 @@ describe('capture smoke (network)', () => {
       category: 'motion',
       source: { kind: 'link', platform: 'whatships', url: WHATSHIPS_URL },
     });
-    const { videoFile, meta } = await captureWhatships(ref);
+    const { videoFile, meta } = await captureWhatships({ url: WHATSHIPS_URL, dir: ref.dir });
     expect(meta.title).toBe('Figma — 3D Transforms');
     const info = await probe(videoFile);
     expect(info.hasVideo).toBe(true);
     expect(info.duration).toBeGreaterThan(5);
-    expect((await readRef(ref.fm.id)).fm.source.original_post).toMatch(/^https:\/\/x\.com\/figma\/status\//);
+    expect(meta.original_post).toMatch(/^https:\/\/x\.com\/figma\/status\//);
   }, SLOW);
 
   test('downloadVideo fetches a short public YouTube video', async ctx => {
