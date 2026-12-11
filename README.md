@@ -121,6 +121,14 @@ Importing the same link or file twice asks whether to open the existing ref or a
 
 On a ref's page you can edit its title, category, tags, family and notes. Claude's next analysis keeps whatever you changed. To correct a breakdown ("in ref 12 the accent is actually #D16D59"), ask Claude. **Re-analyse** sends a ref back to the queue and keeps the old breakdown until the new one is saved.
 
+### Recipes
+
+A ref can also hold a **recipe**: a full written guide to rebuilding it, plus the code where there is some. The guide sits in `recipe/guide.md` inside the ref's folder and the code in `recipe/code/` and `recipe/code.zip`. On the ref's page it shows as a **Recipe** section with jump links, the code files and **Download .zip**; **Copy recipe** copies the guide. The code is always shown as plain text and never runs in the app.
+
+Claude gets the whole guide and a link to the code from `get_ref`, and `search_refs` with `recipe: true` lists only refs that have one. To give a ref a recipe, ask Claude to write one (it saves it with `save_recipe`).
+
+To add many refs that come with recipes at once, prepare a folder of bundles and run `pnpm run import-recipes <folder>`. Each bundle is `refs/<name>/` with `meta.json`, `guide.md`, `clip.mp4`, an optional `code.zip` and `analysis.json`, and the folder has a `families.json` listing their families. `--check` validates every bundle and sends nothing; `--only <key>` imports one; `--server <url>` picks another library (it asks for the token, or reads `DC_TOKEN`). The import goes through the server's API and MCP, skips refs it has already added, and finishes any that a previous run left half-made. Keep prepared material in `imports/`, which git, deploys and the image all leave out.
+
 ## Self-hosting on a home server
 
 The server refuses to listen beyond loopback unless `DC_TOKEN` is set. Browsers sign in once with the token and keep a session cookie. The MCP, the extension and the sign-in helper send it as `Authorization: Bearer`.
@@ -214,6 +222,7 @@ The extension in `extension/` saves pages, links, images, videos, snapshots of a
 | `pnpm run migrate-library` | Copies the local `library/` to the server |
 | `pnpm run register-mcp` | Registers the server's MCP with Claude Code |
 | `pnpm run uninstall-mcp` | Removes the MCP registration |
+| `pnpm run import-recipes <folder>` | Adds prepared refs that carry recipes to a library. `--check` validates without sending |
 
 ## Project layout
 

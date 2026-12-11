@@ -51,7 +51,7 @@ test('rsync source excludes library and profile', () => {
   const excluded = args.flatMap((arg, i) => (args[i - 1] === '--exclude' ? [arg] : []));
   expect(excluded).toEqual([
     '/node_modules', '/library', '/browser-profile', '/web/dist', '/.git', '/.superpowers', '/.serena', '/deploy/server.env',
-    '/deploy/docker-compose.filled.yml',
+    '/deploy/docker-compose.filled.yml', '/imports',
   ]);
   // Anchored, so a folder called "library" deeper in the tree isn't skipped too.
   expect(args.slice(-2)).toEqual(['/r/Design Curation/', 'my-server:/DATA/AppData/design-curation/src/']);

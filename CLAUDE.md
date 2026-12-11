@@ -26,6 +26,7 @@ A self-hosted library of design references in six categories (Web, App, Photogra
 | `pnpm run reindex` | Rebuilds `library/index.sqlite` from the `ref.md` files |
 | `pnpm run mcp` | Runs the stdio MCP server directly. Before each tool call it makes sure the local server is up, since media links point at it |
 | `pnpm run uninstall-mcp` | Removes the MCP registration. Never touches `library/` |
+| `pnpm run import-recipes <folder>` | Adds prepared bundles (refs with recipes) through a server's API and MCP. `--check` validates and sends nothing, `--only <key>`, `--server <url>` (token from `DC_TOKEN` or a prompt off loopback). Skips keys already imported and finishes half-made refs |
 
 Node 24 runs the TypeScript directly (type stripping), so there is no backend build. Use explicit `.ts` import extensions, and no enums, namespaces or parameter properties.
 
@@ -35,6 +36,8 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 - **Image:** `Dockerfile`, built on the server as `design-curation:local`; container `design-curation`. CasaOS compose template: `deploy/casaos/docker-compose.yml`. Deploy settings: `deploy/server.env` (git-ignored; see `deploy/server.env.example`).
 - `library/` (override with `DC_LIBRARY_DIR`): `refs/NNNN-slug/ref.md` plus `source/`, `capture/`, `frames/`, `thumb.webp`; `families/*.md`; `trash/`; `index.sqlite` (derived, rebuildable).
 - **A ref can hold several items** (pages of one site, more images or videos). The first is `source` and `capture` in the front matter, with its files at the ref folder's top; each further one is in `items` (`n` from 2) with its own `source`, `capture`, `title` and `note`, and its files in `items/<n>/`, laid out the same way. Each item is captured on its own. `fm.capture` is the first item's; `overallCapture()` in `src/core/captureState.ts` sums them up. A removed item's folder goes to `trash/`. Change a ref with `updateRef()` (or the functions built on it), which serialises writes per ref so a capture can't drop an item being added.
+- **A ref can hold a recipe:** `fm.recipe` (`made_with`, `key`, `credit`, `licence`, `upstream`, `updated`) plus a `recipe/` folder with `guide.md` (at most 45,000 characters), `code/` and `code.zip`. Read and write it only through `src/core/recipes.ts`; a new recipe is built in a staging folder and swapped in, and the old one goes to `trash/`. Everything under `recipe/` is served as plain text (`nosniff`, `CSP: sandbox`) except code images and the zip, so a demo's HTML never runs in the app.
+- `imports/` (git-ignored, left out of deploys and the image): third-party material prepared for `import-recipes`. Never commit it.
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile captures use. No passwords are stored anywhere.
 - `extension/`: the Chrome extension that saves pages, images, videos, snapshots and recordings to the server. `extension/README.md` has the install steps and the manual checklist.
 - Read paths through `paths()` in `src/core/config.ts` at call time, never at import time. The port (4637) is defined once there.

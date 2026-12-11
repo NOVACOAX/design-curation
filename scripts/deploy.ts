@@ -47,7 +47,7 @@ export function readServerEnv(file: string = ENV_FILE): ServerEnv {
 }
 
 /** Left out of the copy on the server: big, private, or rebuilt there. */
-const SOURCE_EXCLUDES = ['node_modules', 'library', 'browser-profile', 'web/dist', '.git', '.superpowers', '.serena', 'deploy/server.env', 'deploy/docker-compose.filled.yml'];
+const SOURCE_EXCLUDES = ['node_modules', 'library', 'browser-profile', 'web/dist', '.git', '.superpowers', '.serena', 'deploy/server.env', 'deploy/docker-compose.filled.yml', 'imports'];
 
 export function rsyncSourceArgs(env: ServerEnv, repo: string): string[] {
   // A leading "/" anchors each pattern at the repo root.

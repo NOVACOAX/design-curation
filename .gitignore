@@ -12,6 +12,8 @@ deploy/docker-compose.filled.yml
 
 # Not published
 docs/superpowers/
+# Third-party material prepared for import-recipes; never committed or deployed
+imports/
 .impeccable/
 
 # Written by install-local when it reruns itself outside the Claude app package on Windows
