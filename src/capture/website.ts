@@ -13,11 +13,6 @@ import {
 import { webmToMp4 } from './media.ts';
 import { CaptureError } from './video.ts';
 
-export type WebsiteCaptureOptions = {
-  /** Length of the scroll recording; the page goes down and back up in this time. Default 15. */
-  scrollSeconds?: number;
-};
-
 const SIZES = [
   { file: 'tablet.png', width: 768, height: 1024 },
   { file: 'mobile.png', width: 390, height: 844 },
@@ -25,6 +20,20 @@ const SIZES = [
 
 /** Chromium cannot reliably paint taller than this in one screenshot. */
 const MAX_FULL_PAGE_HEIGHT = 16_000;
+
+/** Average pace of the scroll recording: one desktop screen a second. */
+const SCROLL_PX_PER_SECOND = DESKTOP_VIEWPORT.height;
+/** Enough to see what moves on a page that barely scrolls. */
+const MIN_SCROLL_SECONDS = 6;
+/** Pages taller than about 55,000px scroll faster instead of recording for longer. */
+const MAX_SCROLL_SECONDS = 120;
+
+/** How long the recording takes to go down a page of `pageHeight` px and back up. */
+export function scrollSecondsFor(pageHeight: number): number {
+  const distance = Math.max(0, pageHeight - DESKTOP_VIEWPORT.height);
+  const seconds = (distance * 2) / SCROLL_PX_PER_SECOND;
+  return Math.min(MAX_SCROLL_SECONDS, Math.max(MIN_SCROLL_SECONDS, seconds));
+}
 
 async function navigate(page: Page, url: string): Promise<void> {
   try {
@@ -65,7 +74,8 @@ async function readPageText(page: Page, url: string): Promise<string> {
   return `${lines.join('\n').trim()}\n`;
 }
 
-type StillsResult = { signinNeeded: true } | { signinNeeded: false };
+/** `pageHeight` is the desktop height once lazy content has loaded. */
+type StillsResult = { signinNeeded: true } | { signinNeeded: false; pageHeight: number };
 
 /** Screenshots, styles and text from one headless session. Writes nothing when the page is a login wall. */
 async function captureStills(url: string, captureDir: string): Promise<StillsResult> {
@@ -97,16 +107,19 @@ async function captureStills(url: string, captureDir: string): Promise<StillsRes
     const styles = await extractStyles(page);
     await fs.writeFile(out('styles.json'), JSON.stringify(styles, null, 2));
     await fs.writeFile(out('page.md'), await readPageText(page, url));
-    return { signinNeeded: false };
+    return { signinNeeded: false, pageHeight: height };
   });
 }
 
-/** Smooth scroll, top to bottom and back, over `seconds`. Resolves when finished. */
-function scrollDownAndBack(page: Page, seconds: number): Promise<void> {
+/**
+ * Smooth scroll, top to bottom and back, at a pace set by `pageHeight`. Resolves when finished.
+ * The height is passed in because this page has not loaded its lazy content yet, so it may still be shorter.
+ */
+function scrollDownAndBack(page: Page, pageHeight: number): Promise<void> {
   return page.evaluate(
-    ms =>
+    ({ ms, pageHeight }) =>
       new Promise<void>(resolve => {
-        const distance = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const distance = Math.max(0, pageHeight - window.innerHeight);
         const start = performance.now();
         const frame = (now: number) => {
           const t = Math.min(1, (now - start) / ms);
@@ -118,11 +131,11 @@ function scrollDownAndBack(page: Page, seconds: number): Promise<void> {
         };
         requestAnimationFrame(frame);
       }),
-    seconds * 1000,
+    { ms: scrollSecondsFor(pageHeight) * 1000, pageHeight },
   );
 }
 
-async function recordScroll(url: string, outFile: string, seconds: number): Promise<void> {
+async function recordScroll(url: string, outFile: string, pageHeight: number): Promise<void> {
   const videoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-scroll-'));
   try {
     let webm: string;
@@ -134,7 +147,7 @@ async function recordScroll(url: string, outFile: string, seconds: number): Prom
         await navigate(page, url);
         await page.waitForTimeout(500);
         trimStart = (Date.now() - created) / 1000 - 0.2; // drop the blank load time before the scroll starts
-        await scrollDownAndBack(page, seconds);
+        await scrollDownAndBack(page, pageHeight);
         await page.waitForTimeout(300);
         const video = page.video();
         await page.close(); // finalises the recording
@@ -148,14 +161,10 @@ async function recordScroll(url: string, outFile: string, seconds: number): Prom
   }
 }
 
-export async function captureWebsite(
-  url: string,
-  refDir: string,
-  opts: WebsiteCaptureOptions = {},
-): Promise<{ signinNeeded: boolean }> {
+export async function captureWebsite(url: string, refDir: string): Promise<{ signinNeeded: boolean }> {
   const captureDir = path.join(refDir, 'capture');
   const stills = await captureStills(url, captureDir);
   if (stills.signinNeeded) return { signinNeeded: true };
-  await recordScroll(url, path.join(captureDir, 'scroll.mp4'), opts.scrollSeconds ?? 15);
+  await recordScroll(url, path.join(captureDir, 'scroll.mp4'), stills.pageHeight);
   return { signinNeeded: false };
 }

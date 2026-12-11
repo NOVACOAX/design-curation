@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Growing page</title>
+<style>
+  body { margin: 0; background: #F3EEE6; color: #1B1712; font: 16px/1.5 Helvetica, Arial, sans-serif; }
+  section { height: 900px; }
+  section.last { background: #0000FF; }
+</style>
+</head>
+<body>
+<!-- Two sections on load; five more arrive as the reader nears the bottom, like a lazy-loaded page. 6300px in all. -->
+<section><h1>Growing page</h1><p>More sections load as you scroll towards the bottom of this page.</p></section>
+<section></section>
+<script>
+  addEventListener('scroll', () => {
+    const count = document.querySelectorAll('section').length;
+    if (count >= 7 || scrollY + innerHeight < document.documentElement.scrollHeight - 400) return;
+    const section = document.createElement('section');
+    if (count === 6) section.className = 'last';
+    document.body.append(section);
+  });
+</script>
+</body>
+</html>

@@ -109,7 +109,7 @@ The **Queue** page lists refs that are still capturing, are waiting for analysis
 
 ### What gets captured
 
-- **Websites:** desktop and mobile screenshots, a full-page screenshot, a short scroll recording, the fonts and colours in use, and the page text.
+- **Websites:** desktop and mobile screenshots, a full-page screenshot, a scroll recording as long as the page needs, the fonts and colours in use, and the page text.
 - **YouTube, Vimeo, X and Instagram videos:** the video (up to 1080p) and frames from it.
 - **Instagram, Pinterest, Dribbble and Behance posts:** the post's images.
 - **whatships.com videos:** the video and the original X post.

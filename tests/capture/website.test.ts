@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import sharp from 'sharp';
-import { captureWebsite } from '../../src/capture/website.ts';
-import { probe } from '../../src/capture/media.ts';
+import { captureWebsite, scrollSecondsFor } from '../../src/capture/website.ts';
+import { extractFrames, probe } from '../../src/capture/media.ts';
 import type { StylesJson } from '../../src/capture/browser.ts';
 import { startSiteServer } from './siteServer.ts';
 
@@ -36,9 +36,26 @@ afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+describe('scrollSecondsFor', () => {
+  test('a taller page gets a longer recording, at the same pace', () => {
+    expect(scrollSecondsFor(900 + 9000)).toBe(20);
+    expect(scrollSecondsFor(900 + 18_000)).toBe(40);
+  });
+
+  test('a page that barely scrolls still gets a few seconds', () => {
+    expect(scrollSecondsFor(900)).toBe(6);
+    expect(scrollSecondsFor(500)).toBe(6);
+    expect(scrollSecondsFor(1200)).toBe(6);
+  });
+
+  test('an extremely tall page stops at two minutes', () => {
+    expect(scrollSecondsFor(500_000)).toBe(120);
+  });
+});
+
 describe('captureWebsite', () => {
   test('captureWebsite writes all captures and real styles', async () => {
-    const r = await captureWebsite(`${base}/index.html`, refDir, { scrollSeconds: 4 });
+    const r = await captureWebsite(`${base}/index.html`, refDir);
     expect(r.signinNeeded).toBe(false);
     for (const f of ['desktop.png', 'tablet.png', 'mobile.png', 'full-page.png', 'scroll.mp4', 'styles.json', 'page.md']) {
       expect(existsSync(path.join(refDir, 'capture', f)), f).toBe(true);
@@ -75,9 +92,27 @@ describe('captureWebsite', () => {
 
     const video = await probe(path.join(refDir, 'capture/scroll.mp4'));
     expect(video.hasVideo).toBe(true);
-    expect(video.duration).toBeGreaterThan(3);
-    expect(video.duration).toBeLessThan(8);
+    // A short page gets the shortest recording.
+    expect(video.duration).toBeGreaterThan(5);
+    expect(video.duration).toBeLessThan(9);
   });
+
+  test('the recording lasts as long as the page needs, counting content that loads on the way down', async () => {
+    const dir = path.join(root, 'ref-growing');
+    await captureWebsite(`${base}/growing.html`, dir);
+    const video = path.join(dir, 'capture/scroll.mp4');
+    // 1800px on load, 6300px once scrolled: 5400px down and back at 900px/s is 12s.
+    const { duration } = await probe(video);
+    expect(duration).toBeGreaterThan(11);
+    expect(duration).toBeLessThan(15);
+
+    // Halfway through, the recording is at the real bottom (the blue section).
+    const { sparse } = await extractFrames(video, dir, { dense: false });
+    const middle = sparse.reduce((a, b) => (Math.abs(b.t - duration / 2) < Math.abs(a.t - duration / 2) ? b : a));
+    const { channels } = await sharp(path.join(dir, middle.file)).stats();
+    expect(channels[2]!.mean).toBeGreaterThan(200);
+    expect(channels[0]!.mean).toBeLessThan(80);
+  }, 60_000);
 
   test('page.md holds the title, headings and paragraphs', () => {
     const md = readFileSync(path.join(refDir, 'capture/page.md'), 'utf8');
