@@ -571,3 +571,102 @@ test('"Add more" opens the add dialog for this ref', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Add more' }));
   expect(screen.getByRole('dialog', { name: 'Add to “Winter Window”' })).toBeInTheDocument();
 });
+
+const GUIDE = [
+  '# Exploded view',
+  '',
+  'The parts fly apart and settle.',
+  '',
+  '## What happens',
+  '',
+  'Frame 0 to 30: the shell lifts.',
+  '',
+  '## Parameters',
+  '',
+  '| Name | Value | Feel |',
+  '| --- | --- | --- |',
+  '| lift | 120px | higher feels lighter |',
+  '',
+  '## Pitfalls',
+  '',
+  '<script>window.hacked = true</script>',
+  '',
+  '<img src="x" onerror="window.hacked = true">',
+  '',
+  '[bad link](javascript:alert(1)) and [good link](https://example.com/doc)',
+].join('\n');
+
+const recipeFm = () => ({
+  ...motionRef().fm,
+  recipe: {
+    made_with: ['remotion'], key: 'shotcraft/exploded-view', credit: 'Video Shotcraft', licence: 'Apache-2.0',
+    upstream: 'https://github.com/example/shotcraft/blob/abc/ExplodedView.tsx', updated: '2026-12-11T00:00:00.000Z',
+  },
+});
+const recipeDetail = (): RefDetail => ({
+  ...detail(recipeFm()),
+  recipe: {
+    guide: GUIDE,
+    files: [
+      { path: 'src/ExplodedView.tsx', bytes: 2048, url: '/media/0007-pause-film/recipe/code/src/ExplodedView.tsx' },
+      { path: 'src/Look.tsx', bytes: 512, url: '/media/0007-pause-film/recipe/code/src/Look.tsx' },
+    ],
+    zip: '/media/0007-pause-film/recipe/code.zip',
+  },
+});
+
+test('a ref with a recipe shows the guide, its contents, the code and the zip', async () => {
+  mockFetch({ '/api/refs/7': () => recipeDetail() });
+  renderDetail(7);
+  const section = await screen.findByRole('region', { name: 'Recipe' });
+  expect(within(section).getByRole('heading', { level: 2, name: 'Recipe' })).toBeInTheDocument();
+  expect(within(section).getByText(/Video Shotcraft/)).toBeInTheDocument();
+  expect(within(section).getByRole('link', { name: /Apache-2.0/ })).toHaveAttribute('href', recipeFm().recipe.upstream);
+
+  const jumps = within(section).getByRole('navigation', { name: 'Recipe contents' });
+  expect(within(jumps).getAllByRole('link').map(a => a.textContent)).toEqual(['What happens', 'Parameters', 'Pitfalls']);
+
+  const table = await within(section).findByRole('table');
+  expect(table.closest('.recipe__table')).not.toBeNull();
+  expect(within(table).getByRole('cell', { name: '120px' })).toBeInTheDocument();
+
+  expect(within(section).getByRole('link', { name: /src\/ExplodedView\.tsx/ })).toHaveAttribute('href', '/media/0007-pause-film/recipe/code/src/ExplodedView.tsx');
+  expect(within(section).getByRole('link', { name: /Download \.zip/ })).toHaveAttribute('href', '/media/0007-pause-film/recipe/code.zip');
+});
+
+test('the guide starts folded, and a jump link unfolds it', async () => {
+  mockFetch({ '/api/refs/7': () => recipeDetail() });
+  renderDetail(7);
+  const section = await screen.findByRole('region', { name: 'Recipe' });
+  const toggle = within(section).getByRole('button', { name: 'Show all' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(within(section).getByRole('link', { name: 'Parameters' }));
+  expect(within(section).getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true');
+  expect(await within(section).findByRole('heading', { name: 'Parameters' })).toHaveAttribute('id', 'recipe-parameters');
+});
+
+test('a guide cannot run scripts or javascript: links', async () => {
+  mockFetch({ '/api/refs/7': () => recipeDetail() });
+  const { container } = renderDetail(7);
+  const section = await screen.findByRole('region', { name: 'Recipe' });
+  await within(section).findByRole('table');
+  expect(container.querySelector('script')).toBeNull();
+  expect(container.querySelector('img[onerror]')).toBeNull();
+  expect((window as { hacked?: boolean }).hacked).toBeUndefined();
+  const bad = within(section).getByText('bad link');
+  expect(bad.closest('a')?.getAttribute('href') ?? '').not.toMatch(/javascript/i);
+  expect(within(section).getByRole('link', { name: 'good link' })).toHaveAttribute('href', 'https://example.com/doc');
+});
+
+test('Copy recipe copies the guide; a ref without a recipe has neither the section nor the button', async () => {
+  mockFetch({ '/api/refs/7': () => recipeDetail(), '/api/refs/2': () => detail(photo) });
+  renderDetail(7);
+  fireEvent.click(await screen.findByRole('button', { name: 'Copy recipe' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(GUIDE));
+  cleanup();
+
+  renderDetail(2);
+  expect(await screen.findByRole('heading', { level: 1, name: 'Winter Window' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Recipe' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Copy recipe' })).toBeNull();
+});

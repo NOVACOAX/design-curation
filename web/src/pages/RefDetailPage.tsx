@@ -13,6 +13,7 @@ import { ManualCopyDialog } from '../components/ManualCopyDialog.tsx';
 import { RefEditForm } from '../components/RefEditForm.tsx';
 import { ItemCarousel, ItemPanel, partsOf } from '../components/RefItems.tsx';
 import { RefMedia } from '../components/RefMedia.tsx';
+import { RecipeSection } from '../components/RecipeSection.tsx';
 import { TagEditor } from '../components/TagEditor.tsx';
 import { SectionsFor } from '../sections/SectionsFor.tsx';
 import { copyText } from '../clipboard.ts';
@@ -89,7 +90,7 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
   const [confirming, setConfirming] = useState(false);
   const [trashing, setTrashing] = useState(false);
   const [trashError, setTrashError] = useState<string | null>(null);
-  const [flash, setFlash] = useState<{ text: string; button?: 'brief' | 'style-guide' } | null>(null);
+  const [flash, setFlash] = useState<{ text: string; button?: 'brief' | 'style-guide' | 'recipe' } | null>(null);
   const [manualCopy, setManualCopy] = useState<{ title: string; text: string } | null>(null);
   const [activeItem, setActiveItem] = useState(1);
   const [adding, setAdding] = useState(false);
@@ -174,6 +175,13 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
     } else {
       setManualCopy({ title: format === 'brief' ? 'Copy the brief' : 'Copy the style guide', text: markdown });
     }
+  };
+
+  const copyRecipe = async () => {
+    const guide = detail.recipe?.guide;
+    if (!guide) return;
+    if ((await copyText(guide)) === 'copied') setFlash({ text: 'Recipe copied', button: 'recipe' });
+    else setManualCopy({ title: 'Copy the recipe', text: guide });
   };
 
   const reanalyse = async () => {
@@ -291,6 +299,11 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
                 <button type="button" className="button button--ink" onClick={() => void copy('brief')}>
                   {flash?.button === 'brief' ? 'Copied' : 'Copy brief'}
                 </button>
+                {detail.recipe && (
+                  <button type="button" className="button" onClick={() => void copyRecipe()}>
+                    {flash?.button === 'recipe' ? 'Copied' : 'Copy recipe'}
+                  </button>
+                )}
                 {fm.category === 'motion' && (
                   <button type="button" className="button" onClick={() => void copy('style-guide')}>
                     {flash?.button === 'style-guide' ? 'Copied' : 'Style guide'}
@@ -315,6 +328,8 @@ function RefDetailView({ id, families }: { id: number; families: FamilyWithMembe
           <p className="ref-flash" role="status" aria-live="polite">{flash?.text}</p>
         </div>
       </div>
+
+      {detail.recipe && <RecipeSection fm={fm} recipe={detail.recipe} />}
 
       {fm.status !== 'analysed' && <StatusPanel fm={fm} withNotes={!hasAnalysis} onChanged={() => void load()} />}
       {/* A ref marked for re-analysis keeps its last breakdown until the new one is saved. */}

@@ -22,6 +22,14 @@ export type RefDetail = {
   /** The media of each further item, in the order of `fm.items`. */
   items: { n: number; files: ItemFiles }[];
   body: string;
+  /** The ref's recipe, with links to each code file and the zip; null when it has none. */
+  recipe?: RefRecipe | null;
+};
+
+export type RefRecipe = {
+  guide: string;
+  files: { path: string; bytes: number; url: string }[];
+  zip: string | null;
 };
 
 export type NewRef = {
