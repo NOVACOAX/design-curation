@@ -7,6 +7,7 @@ import type { Category } from './categories.ts';
 import { overallCapture } from './captureState.ts';
 import type { RefFrontMatter } from './schema.ts';
 import { listRefs } from './refStore.ts';
+import { recipeTextSync } from './recipes.ts';
 
 // The index is a disposable cache of the ref.md files; those stay the source of truth.
 // The app server and the MCP server are separate processes sharing one WAL-mode file.
@@ -27,6 +28,8 @@ export type RefCard = {
   hexes: string[];
   /** How many designs the ref holds, set only when there is more than one. */
   items?: number;
+  /** Set when the ref holds a recipe (a full guide, and code where attached). */
+  recipe?: { key?: string };
 };
 
 export type SearchQuery = {
@@ -35,6 +38,8 @@ export type SearchQuery = {
   family?: string;
   tags?: string[];
   status?: RefFrontMatter['status'] | 'needs_attention';
+  /** Only refs that hold a recipe. */
+  recipe?: boolean;
   limit?: number;
 };
 
@@ -49,8 +54,11 @@ export type Counts = {
 const NEEDS_ATTENTION = `(status in ('pending', 'capture_failed') or capture_state = 'signin_needed')`;
 
 // Column order matters: bm25 weights below line up with it.
-const FTS_COLUMNS = ['title', 'tags', 'idea', 'fonts', 'palette', 'sections', 'family', 'notes', 'source'] as const;
-const BM25_WEIGHTS = [10, 6, 4, 3, 3, 1, 3, 2, 1].join(', ');
+const FTS_COLUMNS = ['title', 'tags', 'idea', 'fonts', 'palette', 'sections', 'family', 'notes', 'source', 'recipe'] as const;
+const BM25_WEIGHTS = [10, 6, 4, 3, 3, 1, 3, 2, 1, 0.5].join(', ');
+
+/** Bumped whenever the tables change; an index of any other version is dropped and rebuilt from the files. */
+const INDEX_VERSION = 2;
 
 const SCHEMA = `
   create table if not exists refs (
@@ -61,6 +69,7 @@ const SCHEMA = `
     capture_state text not null,
     added text not null,
     tags text not null,
+    has_recipe integer not null default 0,
     card text not null
   );
   create index if not exists refs_added on refs (added desc, id desc);
@@ -84,13 +93,36 @@ function db(): DatabaseSync {
   try {
     handle.exec('pragma busy_timeout = 5000');
     handle.exec('pragma journal_mode = wal');
-    handle.exec(SCHEMA);
+    migrate(handle);
   } catch (error) {
     handle.close();
     throw error;
   }
   handles.set(file, handle);
   return handle;
+}
+
+function userVersion(handle: DatabaseSync): number {
+  return (handle.prepare('pragma user_version').get() as { user_version: number }).user_version;
+}
+
+/** An index from another version is dropped and made again empty; the next rebuild fills it. */
+function migrate(handle: DatabaseSync): void {
+  if (userVersion(handle) === INDEX_VERSION) {
+    handle.exec(SCHEMA);
+    return;
+  }
+  inTransaction(handle, () => {
+    if (userVersion(handle) === INDEX_VERSION) return; // another process got there first
+    handle.exec('drop table if exists refs_fts; drop table if exists refs;');
+    handle.exec(SCHEMA);
+    handle.exec(`pragma user_version = ${INDEX_VERSION}`);
+  });
+}
+
+/** Whether the index holds no refs, as after a version change. The MCP rebuilds it then. */
+export function indexIsEmpty(): boolean {
+  return (db().prepare('select count(*) as n from refs').get() as { n: number }).n === 0;
 }
 
 export function closeIndex(): void {
@@ -127,13 +159,14 @@ function toCard(fm: RefFrontMatter, dir: string): RefCard {
     hexes: fm.palette.map(p => p.hex),
   };
   if (fm.items?.length) card.items = fm.items.length + 1;
+  if (fm.recipe) card.recipe = fm.recipe.key ? { key: fm.recipe.key } : {};
   if (existsSync(thumbFile)) {
     card.thumb = path.relative(paths().library, thumbFile).split(path.sep).join('/');
   }
   return card;
 }
 
-function ftsRow(fm: RefFrontMatter): Record<(typeof FTS_COLUMNS)[number], string> {
+function ftsRow(fm: RefFrontMatter, dir: string): Record<(typeof FTS_COLUMNS)[number], string> {
   return {
     title: fm.title,
     tags: fm.tags.join(' '),
@@ -148,17 +181,18 @@ function ftsRow(fm: RefFrontMatter): Record<(typeof FTS_COLUMNS)[number], string
       .concat((fm.items ?? []).map(item => item.title))
       .filter(Boolean)
       .join(' '),
+    recipe: fm.recipe ? recipeTextSync(dir) : '',
   };
 }
 
 function write(handle: DatabaseSync, fm: RefFrontMatter, dir: string): void {
   const card = toCard(fm, dir);
-  const fts = ftsRow(fm);
+  const fts = ftsRow(fm, dir);
   handle.prepare('delete from refs where id = ?').run(fm.id);
   handle.prepare('delete from refs_fts where rowid = ?').run(fm.id);
   handle
-    .prepare('insert into refs (id, category, family, status, capture_state, added, tags, card) values (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(fm.id, fm.category, fm.family ?? null, fm.status, overallCapture(fm).state, fm.added, JSON.stringify(fm.tags), JSON.stringify(card));
+    .prepare('insert into refs (id, category, family, status, capture_state, added, tags, has_recipe, card) values (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(fm.id, fm.category, fm.family ?? null, fm.status, overallCapture(fm).state, fm.added, JSON.stringify(fm.tags), fm.recipe ? 1 : 0, JSON.stringify(card));
   handle
     .prepare(`insert into refs_fts (rowid, ${FTS_COLUMNS.join(', ')}) values (?, ${FTS_COLUMNS.map(() => '?').join(', ')})`)
     .run(fm.id, ...FTS_COLUMNS.map(column => fts[column]));
@@ -216,6 +250,7 @@ export function searchRefs(q: SearchQuery): RefCard[] {
     where.push('r.family = ?');
     args.push(q.family);
   }
+  if (q.recipe) where.push('r.has_recipe = 1');
   for (const tag of q.tags ?? []) {
     where.push('exists (select 1 from json_each(r.tags) where lower(value) = lower(?))');
     args.push(tag);

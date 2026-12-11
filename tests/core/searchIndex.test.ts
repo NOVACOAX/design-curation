@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { closeIndex, counts, rebuildIndex, removeRef, searchRefs, upsertRef } from '../../src/core/searchIndex.ts';
+import { closeIndex, counts, indexIsEmpty, rebuildIndex, removeRef, searchRefs, upsertRef } from '../../src/core/searchIndex.ts';
 import { refDirName, trashRef, writeRef } from '../../src/core/refStore.ts';
 import { paths } from '../../src/core/config.ts';
 import type { RefFrontMatter } from '../../src/core/schema.ts';
@@ -202,4 +202,47 @@ test('each library dir gets its own index', async () => {
     closeIndex();
     await fs.rm(other, { recursive: true, force: true });
   }
+});
+
+const withRecipe = async (overrides: Partial<RefFrontMatter>, guide: string) => {
+  const fm = minimalRef({ recipe: { made_with: ['remotion'], key: 'shotcraft/x', updated: '2026-12-11T00:00:00.000Z' }, ...overrides });
+  const dir = path.join(paths().refs, refDirName(fm.id, fm.slug));
+  await fs.mkdir(path.join(dir, 'recipe'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'recipe', 'guide.md'), guide);
+  await writeRef({ fm, dir });
+};
+
+test('a word only in a recipe guide finds the ref, below a ref with it in the title', async () => {
+  await withRecipe({ id: 1, slug: 'a', title: 'Card stack' }, 'Panels scatter like an exploded diagram');
+  await put({ id: 2, slug: 'b', title: 'Exploded diagram' });
+  expect(searchRefs({ query: 'exploded' }).map(card => card.id)).toEqual([2, 1]);
+});
+
+test('recipe: true keeps only refs with recipes, and their cards carry the key', async () => {
+  await withRecipe({ id: 1, slug: 'a', title: 'Card stack' }, 'guide');
+  await put({ id: 2, slug: 'b', title: 'Plain' });
+  const cards = searchRefs({ recipe: true });
+  expect(cards.map(card => card.id)).toEqual([1]);
+  expect(cards[0].recipe).toEqual({ key: 'shotcraft/x' });
+  expect(searchRefs({}).find(card => card.id === 2)?.recipe).toBeUndefined();
+});
+
+test('an index made by the old schema is replaced, and a rebuild restores every ref', async () => {
+  await seed();
+  closeIndex();
+  await fs.rm(paths().index, { force: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const old = new DatabaseSync(paths().index);
+  old.exec(`create table refs (id integer primary key, category text not null, family text, status text not null,
+    capture_state text not null, added text not null, tags text not null, card text not null);
+    create virtual table refs_fts using fts5(title, tags, idea, fonts, palette, sections, family, notes, source);
+    insert into refs values (1, 'web', null, 'pending', 'queued', '2026', '[]', '{"id":1}');`);
+  old.close();
+
+  expect(() => searchRefs({})).not.toThrow();
+  expect(indexIsEmpty()).toBe(true);
+  await rebuildIndex();
+  expect(indexIsEmpty()).toBe(false);
+  expect(searchRefs({}).map(card => card.id).sort()).toEqual([1, 2]);
+  expect(searchRefs({ query: 'halftone' })[0].id).toBe(1);
 });
