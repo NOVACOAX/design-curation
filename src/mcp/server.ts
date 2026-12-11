@@ -12,6 +12,7 @@ import { authToken, paths } from '../core/config.ts';
 import { FamilyNotFoundError, listFamilies, mergeFamilies, readFamily, renameFamily, updateFamily } from '../core/families.ts';
 import { loadGuide } from '../core/guide/loadGuide.ts';
 import { captureSettled, overallCapture } from '../core/captureState.ts';
+import { RECIPE_DIR, readRecipe, saveRecipe } from '../core/recipes.ts';
 import { RefNotFoundError, itemDir, listRefs, readRef, refFiles, renderBody } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
 import type { Family, Source } from '../core/schema.ts';
@@ -76,7 +77,34 @@ async function findRef(input: string, opts: { allowTitleSearch?: boolean } = {})
 }
 
 const cardLine = (c: RefCard): string =>
-  `#${c.id} ${c.slug} — ${c.title} · ${c.category} · ${c.family ?? 'no family'} · ${c.tags.length ? c.tags.join(', ') : 'no tags'}`;
+  `#${c.id} ${c.slug} — ${c.title} · ${c.category} · ${c.family ?? 'no family'} · ${c.tags.length ? c.tags.join(', ') : 'no tags'}${c.recipe ? ' · recipe' : ''}`;
+
+const RECIPE_FILES_LISTED = 60;
+
+function byteSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1_000_000) return `${(bytes / 1000).toFixed(1)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+/** The ref's whole recipe for `get_ref`: details, the guide, its code files and one link to the zip. */
+async function recipeBlock(ref: Ref, link: Linker): Promise<string | null> {
+  const recipe = await readRecipe(ref);
+  const meta = ref.fm.recipe;
+  if (!recipe || !meta) return null;
+  const details = [`Made with: ${meta.made_with.join(', ')}`];
+  if (meta.credit) details.push(`Credit: ${meta.credit}`);
+  if (meta.licence) details.push(`Licence: ${meta.licence}`);
+  if (meta.upstream) details.push(`Upstream: ${meta.upstream}`);
+  const lines = ['## Recipe', details.join(' · '), '', recipe.guide.trim(), ''];
+  if (recipe.files.length) {
+    const shown = recipe.files.slice(0, RECIPE_FILES_LISTED);
+    lines.push(`### Code (${recipe.files.length} files)`, ...shown.map(f => `- ${f.path} (${byteSize(f.bytes)})`));
+    if (recipe.files.length > shown.length) lines.push(`…and ${recipe.files.length - shown.length} more in the zip`);
+  }
+  if (recipe.hasZip) lines.push('', `All the code in one zip (link valid 7 days): ${link(path.join(ref.dir, RECIPE_DIR, 'code.zip'))}`);
+  return lines.join('\n');
+}
 
 async function exists(file: string): Promise<boolean> {
   try {
@@ -218,6 +246,8 @@ async function renderPics(pics: Pic[]): Promise<{ images: Content; skipped: stri
 }
 
 async function pathsBlock(ref: Ref, link: Linker): Promise<string> {
+  // A ref with a recipe carries the full guide; its dense frame links would only crowd it out.
+  const withFrames = !ref.fm.recipe;
   const lines = [
     'Download with curl -o <name> "<link>" when a file is needed locally.',
     `ref.md: ${link(path.join(ref.dir, 'ref.md'))}`,
@@ -231,7 +261,7 @@ async function pathsBlock(ref: Ref, link: Linker): Promise<string> {
     };
     group('Source files', await filesIn(path.join(part.dir, 'source')));
     group('Capture files', await filesIn(path.join(part.dir, 'capture')));
-    group('Frames', await filesIn(path.join(part.dir, 'frames')));
+    if (withFrames) group('Frames', await filesIn(path.join(part.dir, 'frames')));
     const scroll = path.join(part.dir, 'capture', 'scroll.mp4');
     if (await exists(scroll)) lines.push(`${label('Scroll recording')}: ${link(scroll)}`);
   }
@@ -286,17 +316,19 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
 
   server.registerTool('search_refs', {
     description:
-      "Search the user's design reference library (websites, apps, photography, videography, graphic, motion graphics). Use when the user mentions a design ref, a style family or wants visual direction. Returns compact cards; open one with get_ref.",
+      "Search the user's design reference library (websites, apps, photography, videography, graphic, motion graphics). Use when the user mentions a design ref, a style family or wants visual direction. Returns compact cards; open one with get_ref. " +
+      'Includes film styles and video shots with full recipes (guide and code) for HyperFrames and Remotion; pass recipe: true to see only those.',
     inputSchema: {
       query: z.string().optional().describe('Words to find in title, idea, tags, fonts, palette roles and sections'),
       category: z.enum(CATEGORIES).optional(),
       family: z.string().optional().describe('Family slug'),
       tags: z.array(z.string()).optional().describe('Every tag must match'),
+      recipe: z.boolean().optional().describe('Only refs with a full recipe (guide and code)'),
       limit: z.number().int().min(1).max(100).default(20),
     },
     annotations: readOnly,
-  }, tool(async ({ query, category, family, tags, limit }) => {
-    const cards = searchRefs({ query, category, family, tags, limit });
+  }, tool(async ({ query, category, family, tags, recipe, limit }) => {
+    const cards = searchRefs({ query, category, family, tags, recipe, limit });
     return text(cards.length ? cards.map(cardLine).join('\n') : 'No refs match.');
   }));
 
@@ -310,7 +342,11 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
     annotations: readOnly,
   }, tool(async ({ ref: input, include_media }) => {
     const ref = await findRef(input, { allowTitleSearch: true });
-    const parts = [renderBody(ref.fm).trim(), '## Files (download links, valid 7 days)', await pathsBlock(ref, link)];
+    const body = renderBody(ref.fm).trim();
+    const recipe = await recipeBlock(ref, link);
+    // The body ends with a short pointer to the recipe; the full one replaces it here.
+    const breakdown = recipe ? body.slice(0, body.lastIndexOf('\n## Recipe')).trim() : body;
+    const parts = [breakdown, ...(recipe ? [recipe] : []), '## Files (download links, valid 7 days)', await pathsBlock(ref, link)];
     if (ref.fm.category === 'photography' && ref.fm.tool_settings?.lightroom) {
       parts.push('## Lightroom settings (estimated; merge into a style.json base)', '```json', JSON.stringify(ref.fm.tool_settings.lightroom, null, 2), '```');
     }
@@ -492,6 +528,25 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
       where = `family ${slug}${note}`;
     }
     return text(`Saved #${result.ref.fm.id} → ${where}\nNext: if this ref changes what its family has in common, call update_family to revise traits and how_to_apply. After the last ref, call review_families.`);
+  }));
+
+  server.registerTool('save_recipe', {
+    description:
+      "Save a full recipe guide (markdown) on a ref, for when the user asks you to write down how to rebuild it. Replaces the guide and keeps any code already attached. At most 45,000 characters. Use get_ref afterwards to check it.",
+    inputSchema: {
+      ref: z.string().describe('Id, slug or title'),
+      guide: z.string().describe('The whole guide, in markdown'),
+      made_with: z.array(z.string()).min(1).describe('What it is built with, such as remotion or hyperframes'),
+      credit: z.string().optional(),
+      licence: z.string().optional(),
+      upstream: z.string().optional().describe('An http(s) link to where it came from'),
+    },
+  }, tool(async ({ ref: input, guide, made_with, credit, licence, upstream }) => {
+    const ref = await findRef(input);
+    const key = ref.fm.recipe?.key;
+    const meta = Object.fromEntries(Object.entries({ made_with, key, credit, licence, upstream }).filter(([, v]) => v !== undefined));
+    const next = await saveRecipe(ref.fm.id, { guide, meta });
+    return text(`Saved the recipe on #${next.fm.id} (${guide.length} characters).`);
   }));
 
   server.registerTool('update_ref', {

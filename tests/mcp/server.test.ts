@@ -13,6 +13,8 @@ import { makeLinker } from '../../src/mcp/links.ts';
 import { createMcpServer } from '../../src/mcp/server.ts';
 import { verifyMediaSignature } from '../../src/server/auth.ts';
 import { photoAnalysis, webAnalysis } from '../helpers.ts';
+import { strToU8, zipSync } from 'fflate';
+import { readRecipe, saveRecipe } from '../../src/core/recipes.ts';
 
 let tmp: string;
 let client: Client;
@@ -87,7 +89,7 @@ async function motionFixture(): Promise<Ref> {
 
 test('lists all tools with descriptions', async () => {
   const { tools } = await client.listTools();
-  expect(tools.map(t => t.name).sort()).toEqual(['get_brief', 'get_family', 'get_ref', 'get_ref_for_analysis', 'list_categories', 'list_families', 'list_pending', 'merge_families', 'reanalyse_ref', 'rename_family', 'review_families', 'save_analysis', 'search_refs', 'update_family', 'update_ref']);
+  expect(tools.map(t => t.name).sort()).toEqual(['get_brief', 'get_family', 'get_ref', 'get_ref_for_analysis', 'list_categories', 'list_families', 'list_pending', 'merge_families', 'reanalyse_ref', 'rename_family', 'review_families', 'save_analysis', 'save_recipe', 'search_refs', 'update_family', 'update_ref']);
   expect(tools.every(t => (t.description ?? '').length > 30)).toBe(true);
 });
 
@@ -467,4 +469,63 @@ test('a further item that failed does not hold the ref back from analysis', asyn
   await addRefItem(ref.fm.id, { source: { kind: 'link', platform: 'website', url: 'https://example.com/gone' } });
   await updateRef(ref.fm.id, r => { r.fm.items![0]!.capture = { state: 'failed', error: 'gone', updated: r.fm.added }; });
   expect(textOf(await call('list_pending'))).toMatch(/^1 ready to analyse:/);
+});
+
+const RECIPE_META = { made_with: ['remotion'], key: 'shotcraft/exploded-view', credit: 'Video Shotcraft', licence: 'Apache-2.0' };
+const zipOfFiles = (count: number) =>
+  zipSync(Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/File${String(i).padStart(3, '0')}.tsx`, strToU8('x'.repeat(i + 1))])));
+
+test('get_ref returns the whole recipe after the breakdown, with code names, sizes and one zip link', async () => {
+  const ref = await motionFixture();
+  const guide = `# Exploded view\n\n${'Parts fly apart. '.repeat(100)}\n\nTHE END OF THE GUIDE`;
+  await saveRecipe(ref.fm.id, { guide, meta: RECIPE_META, codeZip: zipOfFiles(3) });
+  const out = textOf(await call('get_ref', { ref: String(ref.fm.id), include_media: false }));
+  const recipeAt = out.indexOf('## Recipe');
+  expect(recipeAt).toBeGreaterThan(out.indexOf('# Pause film'));
+  expect(out.indexOf('## Recipe', recipeAt + 1)).toBe(-1);
+  expect(out).toContain(guide);
+  expect(out).toContain('Made with: remotion');
+  expect(out).toContain('src/File000.tsx (1 B)');
+  expect(out).toContain('src/File002.tsx (3 B)');
+  const zipLinks = out.match(/http:\/\/test:1\/media\/[^\s]*code\.zip[^\s]*/g) ?? [];
+  expect(zipLinks).toHaveLength(1);
+  expect(out).not.toMatch(/frame_0\d\d\.jpg/);
+});
+
+test('get_ref lists at most 60 code files, and stays short for the longest guide', async () => {
+  const ref = await motionFixture();
+  await saveRecipe(ref.fm.id, { guide: 'g'.repeat(45_000), meta: RECIPE_META, codeZip: zipOfFiles(75) });
+  const out = textOf(await call('get_ref', { ref: String(ref.fm.id), include_media: false }));
+  expect(out).toContain('src/File059.tsx');
+  expect(out).not.toContain('src/File060.tsx');
+  expect(out).toContain('…and 15 more in the zip');
+  expect(out.length).toBeLessThan(70_000);
+});
+
+test('search_refs marks and filters refs with recipes', async () => {
+  const ref = await motionFixture();
+  await webFixture();
+  await saveRecipe(ref.fm.id, { guide: 'guide', meta: RECIPE_META });
+  const all = textOf(await call('search_refs', {}));
+  expect(all).toMatch(new RegExp(`#${ref.fm.id} .* · recipe$`, 'm'));
+  expect(all.split('\n').filter(line => line.endsWith(' · recipe'))).toHaveLength(1);
+  const only = textOf(await call('search_refs', { recipe: true }));
+  expect(only.split('\n')).toHaveLength(1);
+  expect(only).toContain(`#${ref.fm.id} `);
+});
+
+test('save_recipe stores a guide, keeps existing code and key, and names the limit when too long', async () => {
+  const ref = await motionFixture();
+  await saveRecipe(ref.fm.id, { guide: 'old', meta: RECIPE_META, codeZip: zipOfFiles(2) });
+  const ok = await call('save_recipe', { ref: String(ref.fm.id), guide: 'new guide', made_with: ['hyperframes'], credit: 'Me' });
+  expect(ok.isError).toBeFalsy();
+  const recipe = await readRecipe(await readRef(ref.fm.id));
+  expect(recipe?.guide).toBe('new guide');
+  expect(recipe?.files).toHaveLength(2);
+  expect((await readRef(ref.fm.id)).fm.recipe).toMatchObject({ made_with: ['hyperframes'], credit: 'Me', key: 'shotcraft/exploded-view' });
+
+  const long = await call('save_recipe', { ref: String(ref.fm.id), guide: 'x'.repeat(45_001), made_with: ['remotion'] });
+  expect(long.isError).toBe(true);
+  expect(textOf(long)).toContain('45000');
+  expect((await readRecipe(await readRef(ref.fm.id)))?.guide).toBe('new guide');
 });
