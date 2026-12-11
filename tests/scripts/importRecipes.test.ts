@@ -252,3 +252,23 @@ test('check passes ready bundles and changes nothing', async () => {
   expect(await checkBundles(bundles)).toEqual([]);
   expect((await listRefs()).refs).toHaveLength(0);
 });
+
+test('a rerun skips a ref the user sent back for re-analysis, and leaves it pending', async () => {
+  await writeFamilies();
+  await writeBundle('card-stack');
+  await run();
+  await app.request('http://127.0.0.1:4637/api/refs/1/reanalyse', { method: 'POST' });
+  const report = await run();
+  expect(report.skipped).toEqual(['shotcraft/card-stack']);
+  expect((await readRef(1)).fm.status).toBe('pending');
+});
+
+test('a run stopped before its family was accepted has the family accepted by the next run', async () => {
+  await writeFamilies();
+  await writeBundle('card-stack');
+  await run(dropOnce((m, u) => m === 'POST' && u.pathname.endsWith('/accept')));
+  expect((await listFamilies()).map(f => f.status)).toEqual(['proposed']);
+  const report = await run();
+  expect(report.skipped).toEqual(['shotcraft/card-stack']);
+  expect((await listFamilies()).map(f => f.status)).toEqual(['accepted']);
+});

@@ -529,3 +529,13 @@ test('save_recipe stores a guide, keeps existing code and key, and names the lim
   expect(textOf(long)).toContain('45000');
   expect((await readRecipe(await readRef(ref.fm.id)))?.guide).toBe('new guide');
 });
+
+test('save_recipe keeps credit, licence and upstream when they are not passed', async () => {
+  const ref = await motionFixture();
+  await saveRecipe(ref.fm.id, { guide: 'old', meta: { ...RECIPE_META, upstream: 'https://example.com/x' } });
+  const ok = await call('save_recipe', { ref: String(ref.fm.id), guide: 'fixed typo', made_with: ['remotion'] });
+  expect(ok.isError).toBeFalsy();
+  expect((await readRef(ref.fm.id)).fm.recipe).toMatchObject({
+    credit: 'Video Shotcraft', licence: 'Apache-2.0', upstream: 'https://example.com/x', key: 'shotcraft/exploded-view',
+  });
+});

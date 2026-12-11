@@ -532,7 +532,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
 
   server.registerTool('save_recipe', {
     description:
-      "Save a full recipe guide (markdown) on a ref, for when the user asks you to write down how to rebuild it. Replaces the guide and keeps any code already attached. At most 45,000 characters. Use get_ref afterwards to check it.",
+      "Save a full recipe guide (markdown) on a ref, for when the user asks you to write down how to rebuild it. Replaces the guide and keeps any code already attached, and the credit, licence and upstream link unless you pass new ones. At most 45,000 characters. Use get_ref afterwards to check it.",
     inputSchema: {
       ref: z.string().describe('Id, slug or title'),
       guide: z.string().describe('The whole guide, in markdown'),
@@ -543,8 +543,15 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
     },
   }, tool(async ({ ref: input, guide, made_with, credit, licence, upstream }) => {
     const ref = await findRef(input);
-    const key = ref.fm.recipe?.key;
-    const meta = Object.fromEntries(Object.entries({ made_with, key, credit, licence, upstream }).filter(([, v]) => v !== undefined));
+    // Details left out are kept from the recipe being replaced, so an edit never drops its credit or licence.
+    const old = ref.fm.recipe;
+    const meta = Object.fromEntries(Object.entries({
+      made_with,
+      key: old?.key,
+      credit: credit ?? old?.credit,
+      licence: licence ?? old?.licence,
+      upstream: upstream ?? old?.upstream,
+    }).filter(([, v]) => v !== undefined));
     const next = await saveRecipe(ref.fm.id, { guide, meta });
     return text(`Saved the recipe on #${next.fm.id} (${guide.length} characters).`);
   }));

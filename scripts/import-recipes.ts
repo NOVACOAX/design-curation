@@ -263,7 +263,12 @@ async function importOne(server: ServerClient, bundle: Bundle, known: Map<string
 
   if (id !== undefined) {
     const { fm } = (await server.ok('GET', `/api/refs/${id}`)) as Detail;
-    if (fm.status === 'analysed') return 'skipped';
+    // Analysed once is done: a ref the user sent back for re-analysis, or gave more items, is theirs now.
+    if (fm.analysed) {
+      // A run stopped between saving the analysis and accepting a new family left it proposed.
+      await existingFamily(server, bundle.family.name);
+      return 'skipped';
+    }
   } else {
     const form = new FormData();
     form.set('category', meta.category);
