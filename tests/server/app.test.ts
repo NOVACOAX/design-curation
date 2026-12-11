@@ -11,6 +11,7 @@ import { closeIndex } from '../../src/core/searchIndex.ts';
 import { createApp } from '../../src/server/app.ts';
 import { sessionValue, signMediaPath } from '../../src/server/auth.ts';
 import { EventHub } from '../../src/server/events.ts';
+import { strToU8, zipSync } from 'fflate';
 
 let tmp: string;
 let app: Hono;
@@ -852,5 +853,79 @@ describe('token auth', () => {
     expect((await open.request('/api/stats')).status).toBe(200);
     expect((await open.request('/healthz')).status).toBe(200);
     expect((await open.request('/media/0001-x/capture/nope.png')).status).toBe(404);
+  });
+});
+
+describe('recipes', () => {
+  const META = JSON.stringify({ made_with: ['remotion'], key: 'shotcraft/exploded-view', credit: 'Video Shotcraft', licence: 'Apache-2.0' });
+  const zipOf = (files: Record<string, string>) =>
+    new File([zipSync(Object.fromEntries(Object.entries(files).map(([n, t]) => [n, strToU8(t)])))], 'code.zip', { type: 'application/zip' });
+  const CODE = {
+    'src/A.tsx': 'export const A = 1;',
+    'index.html': '<script>alert(1)</script>',
+    'icon.svg': '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    'demo.js': 'alert(1)',
+    'still.png': 'png bytes',
+  };
+  type Detail = { recipe: { guide: string; files: { path: string; bytes: number; url: string }[]; zip: string | null } | null };
+
+  async function withRecipe() {
+    const ref = await linkRef();
+    const res = await post(`/api/refs/${ref.fm.id}/recipe`, form({ guide: '# Exploded view\n\nParts fly apart.', meta: META, code: zipOf(CODE) }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    return ref;
+  }
+
+  test('an upload is returned in the ref detail and announced', async () => {
+    const ref = await withRecipe();
+    expect(queue.emit).toHaveBeenCalledWith('changed', ref.fm.id);
+    const detail = (await (await app.request(`/api/refs/${ref.fm.id}`)).json()) as Detail;
+    expect(detail.recipe?.guide).toContain('Parts fly apart.');
+    expect(detail.recipe?.files.map(f => f.path)).toEqual(['demo.js', 'icon.svg', 'index.html', 'src/A.tsx', 'still.png']);
+    const dir = path.basename(ref.dir);
+    expect(detail.recipe?.files.find(f => f.path === 'src/A.tsx')?.url).toBe(`/media/${dir}/recipe/code/src/A.tsx`);
+    expect(detail.recipe?.zip).toBe(`/media/${dir}/recipe/code.zip`);
+    const plain = (await (await app.request(`/api/refs/${(await linkRef('https://example.com/b')).fm.id}`)).json()) as Detail;
+    expect(plain.recipe).toBeNull();
+  });
+
+  test('a bad zip or bad meta is refused and the earlier recipe stays', async () => {
+    const ref = await withRecipe();
+    const bad = await post(`/api/refs/${ref.fm.id}/recipe`, form({ guide: 'new', meta: META, code: zipOf({ '../x': 'x' }) }));
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toMatch(/leaves its folder/);
+    expect((await post(`/api/refs/${ref.fm.id}/recipe`, form({ guide: 'new', meta: '{"made_with":[]}' }))).status).toBe(400);
+    expect((await post(`/api/refs/${ref.fm.id}/recipe`, form({ guide: 'new', meta: 'not json' }))).status).toBe(400);
+    expect((await post(`/api/refs/${ref.fm.id}/recipe`, form({ meta: META }))).status).toBe(400);
+    const detail = (await (await app.request(`/api/refs/${ref.fm.id}`)).json()) as Detail;
+    expect(detail.recipe?.guide).toContain('Parts fly apart.');
+    expect((await post('/api/refs/999/recipe', form({ guide: 'x', meta: META }))).status).toBe(404);
+  });
+
+  test('code files are served as text that cannot run; images and the zip keep their types', async () => {
+    const ref = await withRecipe();
+    const dir = path.basename(ref.dir);
+    for (const file of ['recipe/code/index.html', 'recipe/code/icon.svg', 'recipe/code/demo.js', 'Recipe/Code/index.html', 'RECIPE/code/demo.js']) {
+      const res = await app.request(`/media/${dir}/${file}`);
+      if (res.status === 404) continue; // a case-sensitive file system doesn't find the other spelling at all
+      expect(res.status, file).toBe(200);
+      expect(res.headers.get('content-type'), file).toBe('text/plain; charset=utf-8');
+      expect(res.headers.get('x-content-type-options'), file).toBe('nosniff');
+      expect(res.headers.get('content-security-policy'), file).toBe('sandbox');
+    }
+    const image = await app.request(`/media/${dir}/recipe/code/still.png`);
+    expect(image.headers.get('content-type')).toBe('image/png');
+    const zip = await app.request(`/media/${dir}/recipe/code.zip`);
+    expect(zip.headers.get('content-type')).toBe('application/zip');
+    expect(zip.headers.get('content-disposition')).toMatch(/^attachment/);
+  });
+
+  test('GET /api/refs?recipe=1 keeps only refs with recipes', async () => {
+    const ref = await withRecipe();
+    await linkRef('https://example.com/other');
+    const cards = (await (await app.request('/api/refs?recipe=1')).json()) as { id: number; recipe?: { key?: string } }[];
+    expect(cards.map(card => card.id)).toEqual([ref.fm.id]);
+    expect(cards[0]!.recipe).toEqual({ key: 'shotcraft/exploded-view' });
   });
 });

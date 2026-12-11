@@ -12,6 +12,7 @@ import { streamSSE } from 'hono/streaming';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import { markForReanalysis } from '../core/analysis.ts';
+import { RECIPE_DIR, RecipeError, readRecipe, saveRecipe } from '../core/recipes.ts';
 import { renderBrief } from '../core/brief.ts';
 import { CATEGORIES } from '../core/categories.ts';
 import { REPO_ROOT, authToken, paths, publicUrl } from '../core/config.ts';
@@ -309,17 +310,54 @@ async function itemMedia(ref: Ref, n: number) {
   };
 }
 
+/** The ref's recipe with links to its code files and zip, or `null`. */
+async function recipeDetail(ref: Ref) {
+  const recipe = await readRecipe(ref);
+  if (!recipe) return null;
+  const dirName = path.basename(ref.dir);
+  return {
+    guide: recipe.guide,
+    files: recipe.files.map(file => ({ ...file, url: mediaUrl(dirName, RECIPE_DIR, 'code', ...file.path.split('/')) })),
+    zip: recipe.hasZip ? mediaUrl(dirName, RECIPE_DIR, 'code.zip') : null,
+  };
+}
+
 async function refDetail(ref: Ref) {
   return {
     fm: ref.fm,
     files: await itemMedia(ref, 1),
     items: await Promise.all((ref.fm.items ?? []).map(async item => ({ n: item.n, files: await itemMedia(ref, item.n) }))),
     body: renderBody(ref.fm),
+    recipe: await recipeDetail(ref),
   };
 }
 
+const SAFE_IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+/**
+ * Files in a ref's `recipe/` folder are shown as text or downloaded, never run: a demo's HTML or
+ * SVG would otherwise run in the app with the user's session. `rel` is the resolved path inside
+ * the refs folder; it's lowercased because a Mac finds `Recipe/Code/` too.
+ */
+function recipeHeaders(rel: string): Record<string, string> | null {
+  const parts = rel.toLowerCase().split(/[/\\]+/).filter(Boolean);
+  if (parts[1] !== RECIPE_DIR) return null;
+  const locked = { 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox' };
+  if (parts.length === 3 && parts[2] === 'code.zip') {
+    return { ...locked, 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="code.zip"' };
+  }
+  const ext = path.extname(parts.at(-1) ?? '');
+  if (parts[2] === 'code' && SAFE_IMAGE.has(ext)) return { ...locked, 'Content-Type': CONTENT_TYPES[ext]! };
+  return { ...locked, 'Content-Type': 'text/plain; charset=utf-8' };
+}
+
 /** Serves one file with ETag and HTTP Range support, so videos can seek. */
-async function sendFile(c: Context, file: string, cacheControl = 'no-cache'): Promise<Response | null> {
+async function sendFile(
+  c: Context,
+  file: string,
+  cacheControl = 'no-cache',
+  extraHeaders: Record<string, string> = {},
+): Promise<Response | null> {
   let stat;
   try {
     stat = await fs.stat(file);
@@ -336,6 +374,7 @@ async function sendFile(c: Context, file: string, cacheControl = 'no-cache'): Pr
     'Cache-Control': cacheControl,
     ETag: etag,
     'Last-Modified': stat.mtime.toUTCString(),
+    ...extraHeaders,
   });
   if (c.req.header('if-none-match') === etag) return new Response(null, { status: 304, headers });
 
@@ -470,6 +509,8 @@ export function createApp(deps: AppDeps): Hono {
       if (!Number.isInteger(n) || n < 1) throw badRequest('limit must be a whole number above 0');
       query.limit = n;
     }
+    const recipe = c.req.query('recipe');
+    if (recipe === '1' || recipe === 'true') query.recipe = true;
     const tags = (c.req.queries('tag') ?? []).filter(Boolean);
     if (tags.length) query.tags = tags;
     return c.json(searchRefs(query));
@@ -610,6 +651,29 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ ok: true, imported: kept.length, dropped: body.cookies.length - kept.length });
   });
 
+  app.post('/api/refs/:id/recipe', async c => {
+    const id = parseId(c.req.param('id'));
+    await readRef(id);
+    const body = await formBody(c);
+    const guide = typeof body.guide === 'string' ? body.guide : '';
+    let meta: unknown;
+    try {
+      meta = JSON.parse(typeof body.meta === 'string' ? body.meta : '');
+    } catch {
+      throw badRequest('meta must be JSON');
+    }
+    if (body.code !== undefined && !(body.code instanceof File)) throw badRequest('code must be a zip file');
+    const codeZip = body.code instanceof File ? new Uint8Array(await body.code.arrayBuffer()) : undefined;
+    try {
+      await saveRecipe(id, { guide, meta, codeZip });
+    } catch (error) {
+      if (error instanceof RecipeError) throw badRequest(error.message);
+      throw error;
+    }
+    queue.emit('changed', id);
+    return c.json({ ok: true });
+  });
+
   app.get('/api/refs/:id/brief', async c => {
     const ref = await readRef(parseId(c.req.param('id')));
     const format = c.req.query('format') ?? 'brief';
@@ -673,7 +737,10 @@ export function createApp(deps: AppDeps): Hono {
     const candidate = path.resolve(root, rel.replace(/^[/\\]+/, ''));
     if (candidate !== root && !candidate.startsWith(root + path.sep)) throw badRequest('Invalid path');
     const real = await resolveInside(root, candidate);
-    const response = real ? await sendFile(c, real) : null;
+    if (!real) return c.json({ error: 'Not found' }, 404);
+    const realRoot = await fs.realpath(root);
+    const headers = recipeHeaders(path.relative(realRoot, real)) ?? recipeHeaders(path.relative(root, candidate)) ?? {};
+    const response = await sendFile(c, real, 'no-cache', headers);
     return response ?? c.json({ error: 'Not found' }, 404);
   });
 
