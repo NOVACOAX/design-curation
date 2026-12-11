@@ -72,6 +72,19 @@ export const RefItem = z.object({
 });
 export type RefItem = z.infer<typeof RefItem>;
 
+/** A ref's recipe: a full guide in `recipe/guide.md` and, optionally, code in `recipe/code/` and `recipe/code.zip`. */
+export const RecipeMeta = z.object({
+  /** What the attached code runs on, such as `remotion` or `hyperframes`. */
+  made_with: z.array(z.string().min(1)).min(1),
+  /** A stable id, so a second import of the same recipe skips it. */
+  key: z.string().regex(/^[a-z0-9-]+\/[a-z0-9-]+$/, 'key must look like source/name').optional(),
+  credit: z.string().optional(),
+  licence: z.string().optional(),
+  upstream: z.string().regex(/^https?:\/\//i, 'upstream must be an http(s) link').optional(),
+  updated: z.string(),
+});
+export type RecipeMeta = z.infer<typeof RecipeMeta>;
+
 const Sections = z.record(z.string(), z.array(z.string()));
 
 export const AnalysisSnapshot = z.object({
@@ -110,6 +123,8 @@ export const RefFrontMatter = z.object({
   tool_settings: ToolSettings.optional(),
   analysis_notes: z.string().optional(),
   user_notes: z.string().optional(),
+  /** Set when the ref holds a recipe; the guide itself stays in `recipe/guide.md`. */
+  recipe: RecipeMeta.optional(),
   locked_fields: z.array(z.string()),
   previous: z.array(AnalysisSnapshot),
 });

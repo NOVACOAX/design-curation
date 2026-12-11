@@ -115,3 +115,12 @@ test('style-guide uses the named file_name when it exists, else falls back to vi
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('brief and style guide point to the recipe only when the ref has one', () => {
+  const recipe = { made_with: ['remotion'], updated: '2026-12-11T00:00:00.000Z' };
+  const withRecipe = motionRef({ recipe });
+  expect(renderBrief([withRecipe], 'brief')).toContain('Full recipe: call get_ref with "7"');
+  expect(renderBrief([withRecipe], 'style-guide')).toContain('Full recipe: call get_ref with "7"');
+  expect(renderBrief([motionRef()], 'brief')).not.toContain('Full recipe');
+  expect(renderBrief([motionRef()], 'style-guide')).not.toContain('Full recipe');
+});

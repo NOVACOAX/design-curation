@@ -37,6 +37,7 @@
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@hono/node-server": "^2.1.8",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "fflate": "^0.8.4",
     "gray-matter": "^4.0.3",
     "hono": "^4.13.18",
     "playwright": "^1.65.0",

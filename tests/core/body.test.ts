@@ -80,3 +80,14 @@ test('renderBody includes notes and source, and copes with a bare ref', () => {
   expect(bare).toContain('# Stillpage');
   expect(bare).not.toContain('Direction for web/app');
 });
+
+test('renderBody ends with a Recipe section when the ref has one, and not otherwise', () => {
+  const recipe = { made_with: ['remotion'], credit: 'Video Shotcraft', licence: 'Apache-2.0', upstream: 'https://example.com/x', updated: '2026-12-11T00:00:00.000Z' };
+  const body = renderBody(minimalRef({ recipe }));
+  const section = body.slice(body.indexOf('## Recipe'));
+  expect(body.indexOf('## Recipe')).toBeGreaterThan(body.indexOf('## Source'));
+  expect(section).toContain('Video Shotcraft');
+  expect(section).toContain('Apache-2.0');
+  expect(section).toContain('recipe/guide.md');
+  expect(renderBody(minimalRef())).not.toContain('## Recipe');
+});

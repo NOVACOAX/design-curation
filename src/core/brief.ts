@@ -39,6 +39,12 @@ function fontLines(fm: RefFrontMatter): string[] {
   });
 }
 
+/** One line telling an agent where the full recipe is, for refs that have one. */
+function recipeLine(fm: RefFrontMatter): string | null {
+  if (!fm.recipe) return null;
+  return `Full recipe: call get_ref with "${fm.id}" for the whole guide and its code (made with ${fm.recipe.made_with.join(', ')}).`;
+}
+
 function sourceLine(fm: RefFrontMatter): string {
   const s = fm.source;
   const where = s.url ?? s.original_post ?? s.page_url ?? s.file_name ?? 'uploaded file';
@@ -68,6 +74,8 @@ function refBlock(ref: Ref, level: number): string[] {
   if (fm.family) meta.push(`**Family:** ${fm.family}`);
   add(...meta.map(line => `${line}  `));
   if (fm.idea) add(`> ${fm.idea.replace(/\n+/g, ' ')}`);
+  const recipe = recipeLine(fm);
+  if (recipe) add(recipe);
 
   if (fm.palette.length) {
     add(h(1, 'Palette'), '', ...table(['Hex', 'Role'], fm.palette.map(p => [hexLabel(p), p.role])));
@@ -165,6 +173,8 @@ function styleGuide({ fm, dir }: Ref): string {
   );
   const video = originalVideo(fm, dir);
   if (video) lines.push(`**Original video:** ref #${fm.id} \`${fm.slug}\`. Call \`get_ref\` for a download link.`, '');
+  const recipe = recipeLine(fm);
+  if (recipe) lines.push(recipe, '');
   lines.push('---', '');
   lines.push('## 1. The look in one line', '', ...(fm.idea ? [fm.idea, ''] : []), ...(s.look?.length ? [...bullets(s.look), ''] : []));
   lines.push('## 2. Palette (hex)', '');

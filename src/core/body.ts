@@ -116,5 +116,14 @@ export function renderBody(fm: RefFrontMatter): string {
     add(`## More in this ref (${fm.items.length + 1} items, files in items/<n>/)`, '', ...items);
   }
 
+  if (fm.recipe) {
+    const r = fm.recipe;
+    const lines = ['Guide: recipe/guide.md', 'Code: recipe/code/ and recipe/code.zip, where attached', `Made with: ${r.made_with.join(', ')}`];
+    if (r.credit) lines.push(`Credit: ${r.credit}`);
+    if (r.licence) lines.push(`Licence: ${r.licence}`);
+    if (r.upstream) lines.push(`Upstream: ${r.upstream}`);
+    add('## Recipe', '', ...bullets(lines));
+  }
+
   return blocks.map(block => block.join('\n')).join('\n\n') + '\n';
 }
