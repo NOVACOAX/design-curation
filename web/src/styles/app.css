@@ -234,6 +234,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .family-chip[aria-pressed='true'] { background: var(--ink); color: var(--paper); }
 .family-chip[aria-pressed='true'] .count { color: var(--accent-on-ink); }
 .family-chip[aria-pressed='true'] .family-chip__note { color: var(--line); }
+.family-chips__toggle {
+  padding: 7px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  font-size: var(--text-label);
+  letter-spacing: var(--tracking-tab);
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.family-chips__toggle:hover { color: var(--ink); }
 
 /* --- Library ------------------------------------------------------------------ */
 

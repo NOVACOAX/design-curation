@@ -7,6 +7,7 @@ import App from '../../web/src/App.tsx';
 import { RefCard } from '../../web/src/components/RefCard.tsx';
 import { AddRefModal } from '../../web/src/components/AddRefModal.tsx';
 import { ServerDown } from '../../web/src/components/ServerDown.tsx';
+import { FamilyChips } from '../../web/src/components/FamilyChips.tsx';
 import { requestLocalStart } from '../../web/src/localServer.ts';
 
 // jsdom serves the app from localhost, which counts as this computer: the start link is a spy here.
@@ -407,4 +408,37 @@ test('AddRefModal ignores Escape and backdrop clicks while saving', async () => 
   await waitFor(() => expect(props.onCreated).toHaveBeenCalledWith([4]));
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(props.onClose).toHaveBeenCalledTimes(1);
+});
+
+const familyList = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({ slug: `f-${i + 1}`, name: `Family ${i + 1}`, count: 1, proposed: false }));
+const familyButtons = () =>
+  within(screen.getByRole('group', { name: 'Families' })).getAllByRole('button').filter(b => b.hasAttribute('aria-pressed'));
+
+test('FamilyChips shows twelve families without a toggle', () => {
+  render(<FamilyChips total={12} families={familyList(12)} unsorted={1} active={null} onSelect={() => {}} />);
+  expect(familyButtons().map(b => b.textContent)).toHaveLength(14); // All, 12 families, Unsorted
+  expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull();
+});
+
+test('FamilyChips collapses a long list behind Show all, and keeps the active family in view', () => {
+  const onSelect = vi.fn();
+  const { rerender } = render(<FamilyChips total={30} families={familyList(30)} unsorted={2} active={null} onSelect={onSelect} />);
+  const names = () => familyButtons().map(b => b.textContent ?? '');
+  expect(names()).toHaveLength(14);
+  expect(names()[0]).toMatch(/^All/);
+  expect(names().at(-1)).toMatch(/Unsorted/);
+  expect(names().some(n => n.startsWith('Family 13 '))).toBe(false);
+
+  const toggle = screen.getByRole('button', { name: 'Show all 30' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  expect(names()).toHaveLength(32);
+  expect(screen.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
+  expect(names()).toHaveLength(14);
+
+  rerender(<FamilyChips total={30} families={familyList(30)} unsorted={2} active="f-25" onSelect={onSelect} />);
+  expect(names().some(n => n.startsWith('Family 25 '))).toBe(true);
+  expect(screen.getByRole('button', { name: /Family 25/ })).toHaveAttribute('aria-pressed', 'true');
 });
