@@ -18,9 +18,15 @@ type Props = {
   onAdd: () => void;
 };
 
+/**
+ * The cards each page showed last, so coming back draws them at once (and Back can return to the same
+ * spot in the grid) while they are fetched again.
+ */
+const lastCards = new Map<Category | 'all', RefCard[]>();
+
 /** `/` and the per-category pages. Mounted with a `key` per category, so state starts fresh on each. */
 export function LibraryPage({ category, counts, families, version, onAdd }: Props) {
-  const [cards, setCards] = useState<RefCard[] | null>(null);
+  const [cards, setCards] = useState<RefCard[] | null>(() => lastCards.get(category ?? 'all') ?? null);
   const [failed, setFailed] = useState(false);
   const [params, setParams] = useSearchParams();
   const active = params.get('family');
@@ -28,7 +34,10 @@ export function LibraryPage({ category, counts, families, version, onAdd }: Prop
   useEffect(() => {
     let current = true;
     listRefs({ category }).then(
-      result => { if (current) { setCards(result); setFailed(false); } },
+      result => {
+        lastCards.set(category ?? 'all', result);
+        if (current) { setCards(result); setFailed(false); }
+      },
       () => { if (current) setFailed(true); },
     );
     return () => { current = false; };

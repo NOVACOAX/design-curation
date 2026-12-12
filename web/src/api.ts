@@ -187,9 +187,12 @@ export function refFileUrl(fm: Pick<RefFrontMatter, 'id' | 'slug'>, file: string
   return `/media/${[dir, ...file.split('/')].map(encodeURIComponent).join('/')}`;
 }
 
-/** `RefCard.thumb` is relative to the library root (`refs/<dir>/thumb.webp`); /media serves the refs folder. */
-export function thumbUrl(thumb: string): string {
-  return `/media/${thumb.replace(/^refs\//, '').split('/').map(encodeURIComponent).join('/')}`;
+/**
+ * `RefCard.thumb` and `RefCard.preview` are relative to the library root (`refs/<dir>/thumb.webp`);
+ * /media serves the refs folder.
+ */
+export function thumbUrl(file: string): string {
+  return `/media/${file.replace(/^refs\//, '').split('/').map(encodeURIComponent).join('/')}`;
 }
 
 // --- Live updates -------------------------------------------------------------

@@ -87,7 +87,11 @@ const photo = analysed(photoAnalysis(), {
 
 let writeText: ReturnType<typeof vi.fn>;
 
+let play: ReturnType<typeof vi.fn>;
 beforeEach(() => {
+  // jsdom can't play media; this stands in for a browser that allows playing with sound.
+  play = vi.fn(async () => undefined);
+  Object.defineProperty(HTMLMediaElement.prototype, 'play', { value: play, configurable: true, writable: true });
   writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
 });
@@ -313,6 +317,22 @@ test('clicking a sparse frame seeks the video', async () => {
   expect(video.currentTime).toBe(4.5);
 });
 
+test('a video ref plays as it opens, and muted when the browser won\'t play its sound', async () => {
+  play.mockRejectedValueOnce(new DOMException('needs a gesture', 'NotAllowedError'));
+  mockFetch({ '/api/refs/7': () => detail(motionRef().fm, { source: ['/media/0007-pause-film/source/pause.mp4'] }) });
+  const { container } = renderDetail(7);
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+  expect((container.querySelector('video') as HTMLVideoElement).muted).toBe(true);
+});
+
+test('a video ref waits to be played for someone who asked for reduced motion', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {} }));
+  mockFetch({ '/api/refs/7': () => detail(motionRef().fm, { source: ['/media/0007-pause-film/source/pause.mp4'] }) });
+  const { container } = renderDetail(7);
+  await waitFor(() => expect(container.querySelector('video')).not.toBeNull());
+  expect(play).not.toHaveBeenCalled();
+});
+
 test('web ref switches between captures', async () => {
   const fm = analysed(photoAnalysis(), { id: 1, category: 'web', tool_settings: undefined });
   const media = (name: string) => `/media/0001-stillpage/capture/${name}`;
@@ -321,13 +341,17 @@ test('web ref switches between captures', async () => {
     return renderDetail(1);
   })();
 
-  const desktop = await screen.findByRole('button', { name: 'Desktop' });
-  expect(desktop).toHaveAttribute('aria-pressed', 'true');
+  // It opens on the scroll video, playing, as the card did under the pointer.
+  const scroll = await screen.findByRole('button', { name: 'Scroll video' });
+  expect(scroll).toHaveAttribute('aria-pressed', 'true');
+  expect(container.querySelector('video')).toHaveAttribute('src', media('scroll.mp4'));
+  expect(play).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('button', { name: 'Tablet' })).not.toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: /^(Desktop|Mobile|Full page|Scroll video)$/ }).map(b => b.textContent))
     .toEqual(['Desktop', 'Mobile', 'Full page', 'Scroll video']);
-  fireEvent.click(screen.getByRole('button', { name: 'Scroll video' }));
-  expect(container.querySelector('video')).toHaveAttribute('src', media('scroll.mp4'));
+  fireEvent.click(screen.getByRole('button', { name: 'Desktop' }));
+  expect(container.querySelector('video')).toBeNull();
+  expect(container.querySelector('.media__stage img')).toHaveAttribute('src', media('desktop.png'));
   expect(screen.getByText(/Web · example\.com/)).toBeInTheDocument();
 });
 

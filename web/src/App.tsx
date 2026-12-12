@@ -13,6 +13,7 @@ import { LibraryPage } from './pages/LibraryPage.tsx';
 import { QueuePage } from './pages/QueuePage.tsx';
 import { RefDetailPage } from './pages/RefDetailPage.tsx';
 import { SearchPage } from './pages/SearchPage.tsx';
+import { useScrollMemory } from './scrollMemory.ts';
 
 // --- Imports that arrive from outside React ("Open with", see main.tsx) --------------------
 
@@ -47,6 +48,7 @@ export default function App() {
 
 function Shell() {
   const navigate = useNavigate();
+  useScrollMemory();
   const [library, setLibrary] = useState<Library | null>(null);
   const [down, setDown] = useState(false);
   const [checking, setChecking] = useState(false);

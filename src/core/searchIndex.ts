@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { paths } from './config.ts';
@@ -24,6 +24,11 @@ export type RefCard = {
   capture_state: RefFrontMatter['capture']['state'];
   /** Path relative to the library root, set only when thumb.webp exists. */
   thumb?: string;
+  /**
+   * A video the grid plays while the card is under the pointer, relative to the library root:
+   * a website's scroll video, else the first item's source video. Unset when there is neither.
+   */
+  preview?: string;
   added: string;
   hexes: string[];
   /** How many designs the ref holds, set only when there is more than one. */
@@ -58,7 +63,7 @@ const FTS_COLUMNS = ['title', 'tags', 'idea', 'fonts', 'palette', 'sections', 'f
 const BM25_WEIGHTS = [10, 6, 4, 3, 3, 1, 3, 2, 1, 0.5].join(', ');
 
 /** Bumped whenever the tables change; an index of any other version is dropped and rebuilt from the files. */
-const INDEX_VERSION = 2;
+const INDEX_VERSION = 3;
 
 const SCHEMA = `
   create table if not exists refs (
@@ -143,6 +148,22 @@ function inTransaction(handle: DatabaseSync, work: () => void): void {
   }
 }
 
+const PREVIEW_VIDEO = /\.(mp4|m4v|webm|mov)$/i;
+
+/** The first item's scroll video, else its first source video, as a path under `dir`. */
+function previewFile(dir: string): string | undefined {
+  const scroll = path.join(dir, 'capture', 'scroll.mp4');
+  if (existsSync(scroll)) return scroll;
+  try {
+    const video = readdirSync(path.join(dir, 'source')).filter(name => PREVIEW_VIDEO.test(name)).sort()[0];
+    return video ? path.join(dir, 'source', video) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const libraryRelative = (file: string): string => path.relative(paths().library, file).split(path.sep).join('/');
+
 function toCard(fm: RefFrontMatter, dir: string): RefCard {
   const thumbFile = path.join(dir, 'thumb.webp');
   const card: RefCard = {
@@ -160,9 +181,9 @@ function toCard(fm: RefFrontMatter, dir: string): RefCard {
   };
   if (fm.items?.length) card.items = fm.items.length + 1;
   if (fm.recipe) card.recipe = fm.recipe.key ? { key: fm.recipe.key } : {};
-  if (existsSync(thumbFile)) {
-    card.thumb = path.relative(paths().library, thumbFile).split(path.sep).join('/');
-  }
+  if (existsSync(thumbFile)) card.thumb = libraryRelative(thumbFile);
+  const preview = previewFile(dir);
+  if (preview) card.preview = libraryRelative(preview);
   return card;
 }
 

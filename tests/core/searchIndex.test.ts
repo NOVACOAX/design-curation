@@ -121,6 +121,27 @@ test('cards carry the fields the library grid needs', async () => {
   expect(noThumb.tags).toEqual(['neon', 'serif']);
 });
 
+test('a card names the video to preview: the scroll video, else the first source video', async () => {
+  await seed();
+  const dir = path.join(paths().refs, '0001-stillpage');
+  const reindex = () => upsertRef(minimalRef({ id: 1, slug: 'stillpage', title: 'Stillpage' }), dir);
+  const preview = () => searchRefs({ query: 'stillpage' })[0]!.preview;
+
+  reindex();
+  expect(preview()).toBeUndefined();
+
+  await fs.mkdir(path.join(dir, 'source'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'source', 'still.jpg'), 'x');
+  await fs.writeFile(path.join(dir, 'source', 'clip.mov'), 'x');
+  reindex();
+  expect(preview()).toBe('refs/0001-stillpage/source/clip.mov');
+
+  await fs.mkdir(path.join(dir, 'capture'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'capture', 'scroll.mp4'), 'x');
+  reindex();
+  expect(preview()).toBe('refs/0001-stillpage/capture/scroll.mp4');
+});
+
 test('counts by category, family and pending', async () => {
   await seed();
   const c = counts();

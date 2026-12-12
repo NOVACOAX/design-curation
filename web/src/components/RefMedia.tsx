@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { refFileUrl } from '../api.ts';
 import type { ItemFiles, RefFrontMatter } from '../api.ts';
 
@@ -35,6 +36,29 @@ export const formatTime = (s: number): string => {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
 };
 
+const reducedMotion = (): boolean =>
+  typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * Starts the video as soon as it shows, with sound where the browser allows it (it does after the click
+ * that opened the ref) and muted where it doesn't (a ref opened straight from its address).
+ * Not for someone who asked for reduced motion.
+ */
+function useAutoplay(video: RefObject<HTMLVideoElement | null>): void {
+  useEffect(() => {
+    const el = video.current;
+    if (!el || reducedMotion()) return;
+    let cancelled = false;
+    const play = (): Promise<void> | undefined => el.play() as Promise<void> | undefined;
+    play()?.catch((error: unknown) => {
+      if (cancelled || (error as DOMException | undefined)?.name !== 'NotAllowedError') return;
+      el.muted = true;
+      play()?.catch(() => { /* the browser won't play it at all; the controls still can */ });
+    });
+    return () => { cancelled = true; };
+  }, [video]);
+}
+
 /** The hero's left column: website captures, a video with its frames, or the source images, for one item. */
 export function RefMedia({ fm, files, state }: Props) {
   const captures = new Map(files.capture.map(url => [fileName(url), url]));
@@ -56,8 +80,9 @@ export function RefMedia({ fm, files, state }: Props) {
 
 type View = { file: string; label: string; kind: 'image' | 'full' | 'video'; url: string };
 
+/** Opens on the scroll video where there is one, playing, as the card did under the pointer. */
 function CaptureViews({ views, title }: { views: View[]; title: string }) {
-  const [active, setActive] = useState(views[0]!.file);
+  const [active, setActive] = useState((views.find(v => v.kind === 'video') ?? views[0]!).file);
   const view = views.find(v => v.file === active) ?? views[0]!;
   return (
     <div className="media">
@@ -76,15 +101,22 @@ function CaptureViews({ views, title }: { views: View[]; title: string }) {
       </div>
       <div className={`media__stage media__stage--${view.kind}${view.file === 'mobile.png' ? ' media__stage--narrow' : ''}`}>
         {view.kind === 'video'
-          ? <video key={view.url} src={view.url} controls preload="metadata" />
+          ? <PlayingVideo key={view.url} src={view.url} />
           : <img key={view.url} src={view.url} alt={`${title}, ${view.label.toLowerCase()} capture`} />}
       </div>
     </div>
   );
 }
 
+function PlayingVideo({ src }: { src: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  useAutoplay(video);
+  return <video ref={video} src={src} controls playsInline preload="metadata" />;
+}
+
 function VideoWithFrames({ fm, files, src }: { fm: Fm; files: ItemFiles; src: string }) {
   const video = useRef<HTMLVideoElement>(null);
+  useAutoplay(video);
   const frames = files.frames?.sparse ?? [];
   const seek = (t: number) => {
     if (video.current) video.current.currentTime = t;
@@ -92,7 +124,7 @@ function VideoWithFrames({ fm, files, src }: { fm: Fm; files: ItemFiles; src: st
   return (
     <div className="media">
       <div className="media__stage media__stage--video">
-        <video ref={video} src={src} controls preload="metadata" />
+        <video ref={video} src={src} controls playsInline preload="metadata" />
       </div>
       {frames.length > 0 && (
         <ol className="frames-strip" aria-label="Frames">

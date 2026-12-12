@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import type { RefCard as Card } from '../../src/core/searchIndex.ts';
 import App from '../../web/src/App.tsx';
-import { RefCard } from '../../web/src/components/RefCard.tsx';
+import { PREVIEW_DELAY_MS, RefCard } from '../../web/src/components/RefCard.tsx';
 import { AddRefModal } from '../../web/src/components/AddRefModal.tsx';
 import { ServerDown } from '../../web/src/components/ServerDown.tsx';
 import { FamilyChips } from '../../web/src/components/FamilyChips.tsx';
@@ -312,6 +312,54 @@ test('AddRefModal adds to an existing ref without asking for a category', async 
     ['https://site.test/about', 'the footer'],
     ['https://site.test/', 'the footer'],
   ]);
+});
+
+test('a card plays its preview video under the pointer and goes back to its image when the pointer leaves', () => {
+  vi.useFakeTimers();
+  const { container } = render(
+    <MemoryRouter><RefCard card={{ ...card, preview: 'refs/0003-figma-3d/capture/scroll.mp4' }} index={1} total={1} /></MemoryRouter>,
+  );
+  const link = screen.getByRole('link');
+  const video = () => container.querySelector('video');
+
+  // A pointer passing over loads nothing; one that rests plays the video, muted, looping.
+  fireEvent.pointerEnter(link, { pointerType: 'mouse' });
+  fireEvent.pointerLeave(link, { pointerType: 'mouse' });
+  act(() => vi.advanceTimersByTime(PREVIEW_DELAY_MS));
+  expect(video()).toBeNull();
+  fireEvent.pointerEnter(link, { pointerType: 'mouse' });
+  act(() => vi.advanceTimersByTime(PREVIEW_DELAY_MS));
+  expect(video()).toHaveAttribute('src', '/media/0003-figma-3d/capture/scroll.mp4');
+  expect(video()!.muted).toBe(true);
+  expect(video()).toHaveAttribute('loop');
+
+  // The image stays in view until the video is really playing.
+  expect(video()).toHaveAttribute('data-playing', 'false');
+  fireEvent.playing(video()!);
+  expect(video()).toHaveAttribute('data-playing', 'true');
+  expect(container.querySelector('img')).toHaveAttribute('src', '/media/0003-figma-3d/thumb.webp');
+
+  fireEvent.pointerLeave(link, { pointerType: 'mouse' });
+  expect(video()).toBeNull();
+  expect(container.querySelector('img')).toHaveAttribute('src', '/media/0003-figma-3d/thumb.webp');
+
+  // Keyboard focus plays it too; a touch (a tap that opens the ref) doesn't.
+  fireEvent.focus(link);
+  act(() => vi.advanceTimersByTime(PREVIEW_DELAY_MS));
+  expect(video()).not.toBeNull();
+  fireEvent.blur(link);
+  fireEvent.pointerEnter(link, { pointerType: 'touch' });
+  act(() => vi.advanceTimersByTime(PREVIEW_DELAY_MS));
+  expect(video()).toBeNull();
+});
+
+test('a card without a preview video only shows its image under the pointer', () => {
+  vi.useFakeTimers();
+  const { container } = render(<MemoryRouter><RefCard card={card} index={1} total={1} /></MemoryRouter>);
+  fireEvent.pointerEnter(screen.getByRole('link'), { pointerType: 'mouse' });
+  act(() => vi.advanceTimersByTime(PREVIEW_DELAY_MS));
+  expect(container.querySelector('video')).toBeNull();
+  expect(container.querySelector('img')).toHaveAttribute('src', '/media/0003-figma-3d/thumb.webp');
 });
 
 test('a card says how many items its ref holds', () => {
