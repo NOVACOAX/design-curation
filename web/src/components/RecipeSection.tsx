@@ -4,7 +4,7 @@ import { guideHeadings } from './recipeHeadings.ts';
 
 const RecipeMarkdown = lazy(() => import('./RecipeMarkdown.tsx'));
 
-const MADE_WITH: Record<string, string> = { remotion: 'Remotion', hyperframes: 'HyperFrames' };
+const MADE_WITH: Record<string, string> = { remotion: 'Remotion', hyperframes: 'HyperFrames', 'davinci resolve': 'DaVinci Resolve', ffmpeg: 'FFmpeg', html: 'HTML' };
 
 function byteSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;

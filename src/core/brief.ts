@@ -188,7 +188,8 @@ function styleGuide({ fm, dir }: Ref): string {
   lines.push('## 7. Holds', '', ...list('holds'), '');
   lines.push('## 8. Accent rules', '', ...list('accent_rules'), '');
   lines.push('## 9. Never do', '', ...list('never_do'), '');
-  lines.push('## 10. Output', '', ...list('output'));
+  lines.push('## 10. Output', '', ...list('output'), '');
+  lines.push('## 11. Sound', '', ...list('sound'));
   return lines.join('\n') + '\n';
 }
 

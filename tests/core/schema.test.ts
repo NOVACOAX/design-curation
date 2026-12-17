@@ -19,7 +19,7 @@ test('rejects lowercase or short hex', () => {
 });
 test('every category has section specs and motion follows the style-guide outline', () => {
   for (const c of CATEGORIES) expect(SECTION_SPECS[c].length).toBeGreaterThan(0);
-  expect(SECTION_SPECS.motion.map(s => s.key)).toEqual(['look','type','rhythm','transitions','movement','holds','accent_rules','never_do','output']);
+  expect(SECTION_SPECS.motion.map(s => s.key)).toEqual(['look','type','rhythm','transitions','movement','holds','accent_rules','never_do','output','sound']);
 });
 test('paths() follows DC_LIBRARY_DIR at call time', () => {
   process.env.DC_LIBRARY_DIR = '/tmp/x-lib';

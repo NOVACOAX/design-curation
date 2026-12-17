@@ -68,7 +68,7 @@ test('style-guide brief uses the Motion Graphics outline', () => {
   expect(md).toMatch('## 1. The look in one line');
   expect(md).toMatch('| Role | Reference (measured) | Your brand (fill in) |');
   expect(md).toMatch('## 2. Palette (hex)');
-  for (const h of ['## 3. Type', '## 4. Shot lengths & rhythm', '## 5. Transitions', '## 6. Movement', '## 7. Holds', '## 8. Accent rules', '## 9. Never do', '## 10. Output']) {
+  for (const h of ['## 3. Type', '## 4. Shot lengths & rhythm', '## 5. Transitions', '## 6. Movement', '## 7. Holds', '## 8. Accent rules', '## 9. Never do', '## 10. Output', '## 11. Sound']) {
     expect(md).toMatch(h);
   }
   expect(md).toMatch('#F5F1EC');

@@ -12,6 +12,7 @@ import type { Ref } from '../../src/core/refStore.ts';
 import { makeLinker } from '../../src/mcp/links.ts';
 import { createMcpServer } from '../../src/mcp/server.ts';
 import { verifyMediaSignature } from '../../src/server/auth.ts';
+import type { SoundReport } from '../../src/core/sound.ts';
 import { photoAnalysis, webAnalysis } from '../helpers.ts';
 import { strToU8, zipSync } from 'fflate';
 import { readRecipe, saveRecipe } from '../../src/core/recipes.ts';
@@ -538,4 +539,59 @@ test('save_recipe keeps credit, licence and upstream when they are not passed', 
   expect((await readRef(ref.fm.id)).fm.recipe).toMatchObject({
     credit: 'Video Shotcraft', licence: 'Apache-2.0', upstream: 'https://example.com/x', key: 'shotcraft/exploded-view',
   });
+});
+
+test('a video is analysed with its shots, sound and transcript, and save_analysis names what is missing', async () => {
+  const ref = await makeRef({ category: 'videography', title: 'Build log', source: { kind: 'link', platform: 'youtube', url: 'https://youtu.be/x' } });
+  const { frames } = refFiles(ref);
+  await png(path.join(frames, 'contact_sheet_1.jpg'));
+  await png(path.join(frames, 'overview_sheet_1.jpg'));
+  await fs.writeFile(path.join(frames, 'frames.json'), JSON.stringify({
+    duration: 200, fps: 25, width: 1920, height: 1080, sparse: [], cuts: [50, 120],
+    sheets: [{ file: 'frames/contact_sheet_1.jpg', cells: [0, 0.5] }], overview: [{ file: 'frames/overview_sheet_1.jpg', cells: [25, 85, 160] }],
+  }));
+  await png(path.join(ref.dir, 'sound', 'map.jpg'));
+  const report: SoundReport = {
+    version: 1, measured: ref.fm.added, duration: 200, audible: true, listening: 'done',
+    loudness: { integrated_lufs: -15.6, range_lu: 8.4, true_peak_db: 0.3 },
+    speech: { language: 'en', words: 2, share: 0.1, wpm: 200, level_db: -20, gap_db: -30, lines: [{ start: 3, end: 4, text: 'Hello workshop' }] },
+  };
+  await fs.writeFile(path.join(ref.dir, 'sound', 'sound.json'), JSON.stringify(report));
+
+  const first = textOf(await call('get_ref_for_analysis', { ref: String(ref.fm.id) }));
+  expect(first).toContain('## The recipe: script to export');
+  expect(first).toContain('"has_recipe": false');
+  expect(first).toContain('3 shots: average 66.67s');
+  expect(first).toContain('-15.6 LUFS');
+  expect(first).toContain('contact sheet contact_sheet_1.jpg (4 across, read left to right: 0s, 0.5s)');
+  expect(first).toContain('whole-runtime sheet overview_sheet_1.jpg (4 across, read left to right: 25s, 85s, 160s)');
+  expect(first).toContain('sound/map.jpg');
+  // The words get a page of their own, even when the images fit on the first.
+  expect(first).not.toContain('Hello workshop');
+  expect(first).toContain('Page 1 of 2');
+  expect(textOf(await call('get_ref_for_analysis', { ref: String(ref.fm.id), page: 2 }))).toContain('0:03.0 Hello workshop');
+
+  const one = ['x'];
+  const analysis = {
+    ...webAnalysis(), family: { new: true, name: 'Build logs', idea: 'i', traits: one, how_to_apply: one },
+    sections: { cut_map: one, camera_movement: one, framing: one, light: one, colour_grade: one, transitions: one, pace: one },
+  };
+  const bare = textOf(await call('save_analysis', { ref: String(ref.fm.id), analysis }));
+  expect(bare).toMatch(/no `sound` section/);
+  expect(bare).toMatch(/save_recipe/);
+  await call('save_recipe', { ref: String(ref.fm.id), guide: '# How', made_with: ['davinci resolve'] });
+  const full = textOf(await call('save_analysis', {
+    ref: String(ref.fm.id), analysis: { ...analysis, family: { slug: 'build-logs' }, sections: { ...analysis.sections, sound: ['-15.6 LUFS'] } },
+  }));
+  expect(full).not.toContain('Missing:');
+  expect(textOf(await call('get_ref', { ref: String(ref.fm.id), include_media: false }))).toMatch(/sound\/sound\.json/);
+});
+
+test('a video whose sound cannot be measured is still analysed, and says so', async () => {
+  const ref = await motionFixture();
+  const text = textOf(await call('get_ref_for_analysis', { ref: String(ref.fm.id) }));
+  expect(text).toMatch(/sound couldn't be measured/i);
+  expect(text).not.toContain(tmp);
+  expect(text).not.toContain('## The recipe: script to export');
+  expect(text).toContain('Page 1 of');
 });

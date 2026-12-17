@@ -10,3 +10,4 @@ deploy/server.env
 deploy/docker-compose.filled.yml
 imports
 **/.DS_Store
+models

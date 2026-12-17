@@ -107,6 +107,21 @@ describe('uploads (real media, real thumbnails)', () => {
     expect(searchRefs({})[0]!.thumb).toBeTruthy();
   }, 30_000);
 
+  test('a video has its sound measured, in video categories only', async () => {
+    const withSound = path.join(fixtures, 'tone.mp4');
+    await run('ffmpeg', ['-nostdin', '-loglevel', 'error', '-y', '-i', clip, '-f', 'lavfi', '-i', 'sine=duration=3', '-c:v', 'copy', '-shortest', withSound]);
+    const motion = await uploadRef('motion', withSound);
+    await runCapture(motion.fm.id);
+    const report = JSON.parse(await fs.readFile(path.join(motion.dir, 'sound', 'sound.json'), 'utf8'));
+    expect(report).toMatchObject({ audible: true });
+    expect(report.loudness.integrated_lufs).toBeLessThan(0);
+    expect((await readRef(motion.fm.id)).fm.capture.state).toBe('done');
+
+    const photo = await uploadRef('photography', withSound);
+    await runCapture(photo.fm.id);
+    expect(await exists(path.join(photo.dir, 'sound'))).toBe(false);
+  }, 30_000);
+
   test('a video in another category gets sparse frames only, and the range is passed on', async () => {
     const ref = await uploadRef('photography', clip);
     await runCapture(ref.fm.id);

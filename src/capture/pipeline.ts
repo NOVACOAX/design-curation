@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CAPTURE_TIMEOUTS } from '../core/config.ts';
+import { isVideoCategory } from '../core/categories.ts';
 import type { Category } from '../core/categories.ts';
 import { itemDir, listRefs, readRef, refFiles, renameRef, updateRef } from '../core/refStore.ts';
 import type { Ref } from '../core/refStore.ts';
@@ -11,6 +12,7 @@ import { detectSource } from './detect.ts';
 import { extractFrames, makeThumb, normalizeUpload, probe } from './media.ts';
 import type { FramesManifest } from './media.ts';
 import { captureSocial } from './social.ts';
+import { measureSound } from './sound.ts';
 import { CaptureError, downloadVideo } from './video.ts';
 import { captureWebsite } from './website.ts';
 import { captureWhatships } from './whatships.ts';
@@ -32,6 +34,8 @@ type Outcome = {
   title?: string;
   author?: string;
   originalPost?: string;
+  /** The captured video, when there is one. */
+  video?: string;
 };
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.tif', '.tiff']);
@@ -86,7 +90,7 @@ async function makeTargetThumb(target: Target, source: string | undefined): Prom
 function framesFor(target: Target, video: string): Promise<FramesManifest> {
   const { category, source } = target;
   return extractFrames(video, target.dir, {
-    dense: category === 'motion' || category === 'videography',
+    dense: isVideoCategory(category),
     range: source.range,
   });
 }
@@ -117,7 +121,7 @@ async function captureFile(target: Target, fileName: string, guard: Guard): Prom
   const manifest = await framesFor(target, file);
   check(guard);
   await makeTargetThumb(target, await pickThumbSource(target, manifest));
-  return { signinNeeded: false };
+  return { signinNeeded: false, video: file };
 }
 
 async function captureLink(target: Target, url: string, guard: Guard): Promise<Outcome> {
@@ -168,7 +172,7 @@ async function captureLink(target: Target, url: string, guard: Guard): Promise<O
   const manifest = video ? await framesFor(target, video) : undefined;
   check(guard);
   await makeTargetThumb(target, await pickThumbSource(target, manifest));
-  return { signinNeeded: false, title, author, originalPost };
+  return { signinNeeded: false, title, author, originalPost, video };
 }
 
 function capture(target: Target, guard: Guard): Promise<Outcome> {
@@ -257,6 +261,19 @@ async function slugFromTitle(ref: Ref, hooks: CaptureHooks): Promise<void> {
   }
 }
 
+/**
+ * Measures the sound of a captured video. It comes after the capture proper, with a time limit of its
+ * own, and a failure only leaves the ref without a sound report: analysis tries again.
+ */
+async function captureSound(target: Target, video: string | undefined): Promise<void> {
+  if (!video || !isVideoCategory(target.category)) return;
+  try {
+    await measureSound(video, target.dir);
+  } catch (error) {
+    console.warn(`${path.basename(target.dir)}: ${errorMessage(error)}`);
+  }
+}
+
 const WAITING = new Set<CaptureState['state']>(['queued', 'capturing']);
 
 /** Captures item `n`. Returns `'busy'` when a sign-in window holds the browser profile. */
@@ -286,6 +303,8 @@ async function capturePart(id: number, n: number, hooks: CaptureHooks): Promise<
       await writeState(id, n, hooks, () => undefined, 'signin_needed');
       return;
     }
+    clearTimeout(timer);
+    await captureSound(target, outcome.video);
     const done = await writeState(id, n, hooks, (fm, part) => recordOutcome(fm, n, part, outcome), 'done');
     if (done && n === 1) await slugFromTitle(done, hooks);
   } catch (error) {

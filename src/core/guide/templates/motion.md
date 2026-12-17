@@ -2,9 +2,9 @@
 
 This mirrors the outline of a project style guide, so the breakdown can be rendered as one (`get_brief` with `format: "style-guide"`). Record **reference values only**: what the reference does, with numbers. No brand column, no project-specific rules; the project using the ref adds those.
 
-Frames are one per 0.5s; use them to measure shot lengths and holds. Read cut timing from the contact-sheet timestamps.
+Frames are one per 0.5s; use them for holds and moves. Take cut times from the measured shots.
 
-Sections (all required), in the order of the outline:
+Sections, in the order of the outline. All are required, `sound` whenever the sound was measured:
 
 1. `look`: the look in one line, then what holds it together. Good: "Warm off-white page, one serif headline, UI cards floating; flat and frontal, no texture".
 2. Palette goes in `palette`, one entry per role (ground, ink, secondary, accent, card, hairline). Use `measured` only if you sampled the pixel value from a frame; otherwise `estimated`.
@@ -16,6 +16,7 @@ Sections (all required), in the order of the outline:
 8. `accent_rules`: how the accent colour is allowed to appear. Good: "One accent per shot, never as a background".
 9. `never_do`: what the reference never does. Good: "No hard cuts, no grain, no gradients".
 10. `output`: resolution, fps, duration. Good: "1920x1080, 30fps, 33s".
+11. `sound`: see "Sound" above, tied to the movement. Good: "Electronic bed at 120 BPM (est.); cuts sit 3 frames before every second beat from 8.5s", "Soft click on each card landing, about 6 dB under the music", "-14.1 LUFS; the beat drops out for 0.2s at 8.1s before the first cut".
 
 Also fill `fonts` and `direction_web_app`.
 Tool settings: none for Motion Graphics. The original video is available as a download link through get_ref, so the ref can be rebuilt with `/reverse-any-video`.

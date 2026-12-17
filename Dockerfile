@@ -47,6 +47,9 @@ RUN ok=; for attempt in 1 2 3; do \
 COPY . .
 RUN pnpm exec vite build web --logLevel warn
 
+# Listening models (speech and sound recognition) download on the first video and stay on the /data mount.
+ENV DC_MODELS_DIR=/data/models
+
 USER 1000:1000
 EXPOSE 4637
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/server/main.ts"]

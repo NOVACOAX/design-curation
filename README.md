@@ -6,8 +6,10 @@ You save references (websites, app screens, photos, videos, graphics, motion pie
 
 - **Six categories:** Web, App, Photography, Videography, Graphic and Motion Graphics, each with its own analysis template.
 - **Plain files:** every ref is a folder with a readable `ref.md` plus its media. The SQLite index can always be rebuilt from those files.
+- **Sound too:** for videos and motion graphics, the app measures the soundtrack (loudness, beat, silences, how cuts fall on the sound), recognises what plays when, and writes a transcript. Claude turns that into a Sound section.
+- **From reference to your own video:** each Videography ref gets a recipe, a step-by-step guide to making a similar video, from script to export.
 - **Your edits win:** fields you change in the app are locked, and later analyses never overwrite them.
-- **No AI calls from the app:** the app captures media and stores what you give it. All analysis is done by your own Claude Code session through the MCP.
+- **No calls to AI services from the app:** the app captures media and stores what you give it, and its sound models run on your own machine. All analysis is done by your own Claude Code session through the MCP.
 - **Nothing is hard-deleted:** deleting a ref moves it to `library/trash/`.
 
 ![The library: refs as cards, filtered by category and style family, with the "Install app" banner at the top](docs/screenshots/library.webp)
@@ -68,6 +70,7 @@ The server runs in one of two ways:
 
 - Node 24 or later (it runs the TypeScript directly, so there is no backend build) and pnpm
 - ffmpeg, ffprobe and yt-dlp on the machine that captures (`brew install ffmpeg yt-dlp` on macOS, `winget install Gyan.FFmpeg yt-dlp.yt-dlp` on Windows). The Docker image ships with them
+- About 250 MB for the sound models, which download when the first video is captured. They run on your machine, and no audio leaves it. Expect roughly half the video's length in extra capture time on an older home server
 - Chrome, Edge or Brave, to install the app
 - Claude Code, to analyse and search refs
 
@@ -181,6 +184,8 @@ To change the token, edit `DC_TOKEN` in the server's compose file and restart th
 | `DC_LIBRARY_DIR` | Where the library lives (default `./library`) |
 | `DC_PROFILE_DIR` | The Playwright profile captures use (default `./browser-profile`) |
 | `DC_YTDLP` | Path to yt-dlp |
+| `DC_MODELS_DIR` | Where the sound models are kept (default `models/`; `/data/models` in the Docker image) |
+| `DC_SOUND_LISTEN` | `off` skips the sound models: loudness, beat and silences are still measured, but there's no transcript or list of what plays |
 | `DC_AUTO_STOP` | `1` stops the server once no window has been open and nothing has been capturing for 2 minutes (`pnpm run start` and the starter set it) |
 
 ## Sign-ins

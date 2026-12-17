@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import {
+  addCuts,
   extractFrames,
   makeThumb,
   heicCommand,
@@ -150,6 +151,37 @@ describe('extractFrames', () => {
     expect(m.fps).toBeCloseTo(25, 1);
     expect([m.width, m.height]).toEqual([320, 180]);
     for (const f of m.sparse) expect(path.isAbsolute(f.file)).toBe(false);
+  }, SLOW);
+
+  test('keeps every cut, and adds whole-runtime sheets to videos longer than the dense frames reach', async () => {
+    const dir = await freshDir('cuts');
+    const cutVideo = path.join(work, 'cuts.mp4');
+    // Four flat colours, cut at 40, 70 and 100 s.
+    const parts = [['red', 40], ['blue', 30], ['white', 30], ['green', 20]] as const;
+    await run('ffmpeg', [
+      '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
+      ...parts.flatMap(([c, d]) => ['-f', 'lavfi', '-i', `color=${c}:size=320x180:rate=10:duration=${d}`]),
+      '-filter_complex', 'concat=n=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', cutVideo,
+    ]);
+    const m = await extractFrames(cutVideo, dir, { dense: true });
+    expect(m.cuts).toEqual([40, 70, 100]);
+    // Few cuts: 24 even frames stand in for one per shot.
+    expect(m.overview!.map(s => s.cells.length)).toEqual([16, 8]);
+    expect(m.overview!.at(-1)!.cells.at(-1)).toBeGreaterThan(110);
+    for (const s of m.overview!) await fs.access(path.join(dir, s.file));
+    expect((await fs.readdir(path.join(dir, 'frames'))).filter(f => f.startsWith('overview_stage'))).toEqual([]);
+
+    // A ref captured before cuts were kept gets them without losing its frames.
+    const { cuts: _cuts, overview: _overview, ...old } = m;
+    await fs.writeFile(path.join(dir, 'frames', 'frames.json'), JSON.stringify(old));
+    expect(await addCuts(cutVideo, dir)).toBe(true);
+    const again = JSON.parse(await fs.readFile(path.join(dir, 'frames', 'frames.json'), 'utf8'));
+    expect(again).toEqual(JSON.parse(JSON.stringify(m)));
+    expect(await addCuts(cutVideo, dir)).toBe(false);
+    expect(await addCuts(cutVideo, await freshDir('no-frames'))).toBe(false);
+
+    const short = await extractFrames(video20, await freshDir('no-overview'), { dense: true });
+    expect(short.overview).toBeUndefined();
   }, SLOW);
 
   test('re-running replaces stale frames', async () => {

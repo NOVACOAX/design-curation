@@ -94,11 +94,17 @@ export type FramesManifest = {
   dense?: FrameRef[];
   dense_range?: { start: number; end: number };
   sheets: { file: string; cells: number[] }[];
+  /** Every cut over the whole runtime, in seconds. Missing from refs captured before sound was measured. */
+  cuts?: number[];
+  /** One frame per shot across the whole runtime, for videos longer than the dense frames reach. */
+  overview?: { file: string; cells: number[] }[];
 };
 
 const MAX_SPARSE = 24;
 const EVEN_SPARSE = 12;
 const MIN_GAP = 0.5;
+const MIN_SHOT = 0.2;
+const MAX_OVERVIEW = 96;
 const DENSE_FPS = 2;
 const MAX_DENSE_SPAN = 90;
 const SHEET_COLS = 4;
@@ -109,13 +115,17 @@ const SCALE_FILTER = `scale=w='min(${FRAME_MAX_WIDTH},iw)':h=-2`;
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
-async function sceneChangeTimes(video: string): Promise<number[]> {
-  const { stderr } = await ffmpeg([
-    '-i', video, '-an', '-vf', `scale=320:-2,select='gt(scene,0.3)',showinfo`, '-f', 'null', '-',
+/** Every cut in the video, in seconds. Two closer than 0.2 s (a flash, say) count as one. */
+export async function detectCuts(video: string): Promise<number[]> {
+  const { stdout } = await ffmpeg([
+    '-loglevel', 'error', '-i', video, '-an', '-vf', 'scale=480:-2,scdet=threshold=8:sc_pass=0,metadata=print:file=-', '-f', 'null', '-',
   ]);
-  const times: number[] = [];
-  for (const m of stderr.matchAll(/pts_time:\s*([0-9.]+)/g)) times.push(Number(m[1]));
-  return times;
+  const cuts: number[] = [];
+  for (const m of stdout.matchAll(/lavfi\.scd\.time=([0-9.]+)/g)) {
+    const t = Math.round(Number(m[1]) * 100) / 100;
+    if (t - (cuts[cuts.length - 1] ?? 0) >= MIN_SHOT) cuts.push(t);
+  }
+  return cuts;
 }
 
 /** Scene changes merged with evenly spaced times: min gap 0.5s (scene changes win), time ordered, at most 24. */
@@ -200,7 +210,7 @@ async function extractDense(
   }));
 }
 
-async function makeContactSheets(refDir: string, frames: FrameRef[]): Promise<FramesManifest['sheets']> {
+async function makeContactSheets(refDir: string, frames: FrameRef[], name = 'contact_sheet'): Promise<FramesManifest['sheets']> {
   const sheets: FramesManifest['sheets'] = [];
   if (frames.length === 0) return sheets;
   const cellW = SHEET_WIDTH / SHEET_COLS;
@@ -219,7 +229,7 @@ async function makeContactSheets(refDir: string, frames: FrameRef[]): Promise<Fr
         top: Math.floor(i / SHEET_COLS) * cellH,
       })),
     );
-    const file = `frames/contact_sheet_${sheets.length + 1}.jpg`;
+    const file = `frames/${name}_${sheets.length + 1}.jpg`;
     await sharp({
       create: { width: SHEET_WIDTH, height: rows * cellH, channels: 3, background: '#1B1712' },
     })
@@ -231,8 +241,56 @@ async function makeContactSheets(refDir: string, frames: FrameRef[]): Promise<Fr
   return sheets;
 }
 
+/** The middle of each shot, thinned evenly to at most 96. */
+function overviewTimes(cuts: number[], duration: number): number[] {
+  const starts = [0, ...cuts];
+  const middles = starts.map((start, i) => round3((start + (starts[i + 1] ?? duration)) / 2));
+  // A video with few cuts still gets a frame every so often.
+  const even = Array.from({ length: EVEN_SPARSE * 2 }, (_, i) => round3(((i + 0.5) / (EVEN_SPARSE * 2)) * duration));
+  const times = middles.length >= even.length ? middles : even;
+  if (times.length <= MAX_OVERVIEW) return times;
+  return Array.from({ length: MAX_OVERVIEW }, (_, i) => times[Math.round((i * (times.length - 1)) / (MAX_OVERVIEW - 1))]!);
+}
+
+/** Contact sheets over the whole runtime. Only the sheets are kept, not the single frames. */
+async function makeOverview(video: string, refDir: string, cuts: number[], duration: number): Promise<FramesManifest['sheets']> {
+  const times = overviewTimes(cuts, duration);
+  const frames = (await mapLimit(times, 4, async (t, i): Promise<FrameRef | null> => {
+    const file = `frames/overview_stage_${i}.jpg`;
+    await ffmpeg([
+      '-loglevel', 'error', '-ss', String(t), '-i', video, '-frames:v', '1', '-an', '-vf', `scale=${SHEET_WIDTH / SHEET_COLS}:-2`, '-q:v', '3', path.join(refDir, file),
+    ]);
+    return (await exists(path.join(refDir, file))) ? { file, t } : null;
+  })).filter(frame => frame !== null);
+  const sheets = await makeContactSheets(refDir, frames, 'overview_sheet');
+  await Promise.all(frames.map(frame => fs.rm(path.join(refDir, frame.file), { force: true })));
+  return sheets;
+}
+
+async function writeManifest(refDir: string, manifest: FramesManifest): Promise<void> {
+  await fs.writeFile(path.join(refDir, 'frames', 'frames.json'), JSON.stringify(manifest, null, 2));
+}
+
+/**
+ * Adds the cuts and the overview sheets to a ref whose frames were extracted before either existed,
+ * leaving its frames alone. Returns false when there is nothing to add.
+ */
+export async function addCuts(video: string, refDir: string): Promise<boolean> {
+  let manifest: FramesManifest;
+  try {
+    manifest = JSON.parse(await fs.readFile(path.join(refDir, 'frames', 'frames.json'), 'utf8')) as FramesManifest;
+  } catch {
+    return false;
+  }
+  if (manifest.cuts) return false;
+  manifest.cuts = await detectCuts(video);
+  if (manifest.dense && manifest.duration > MAX_DENSE_SPAN) manifest.overview = await makeOverview(video, refDir, manifest.cuts, manifest.duration);
+  await writeManifest(refDir, manifest);
+  return true;
+}
+
 async function clearOldFrames(framesDir: string): Promise<void> {
-  const stale = /^(sparse_|dense_|contact_sheet_).*\.jpg$|^frames\.json$/;
+  const stale = /^(sparse_|dense_|contact_sheet_|overview_).*\.jpg$|^frames\.json$/;
   for (const name of await fs.readdir(framesDir)) {
     if (stale.test(name)) await fs.rm(path.join(framesDir, name), { force: true });
   }
@@ -251,8 +309,8 @@ export async function extractFrames(
   await clearOldFrames(framesDir);
 
   const duration = round3(info.duration);
-  const sceneTimes = await sceneChangeTimes(video);
-  const sparse = await extractSparse(video, framesDir, chooseSparseTimes(sceneTimes, duration));
+  const cuts = await detectCuts(video);
+  const sparse = await extractSparse(video, framesDir, chooseSparseTimes(cuts, duration));
 
   const manifest: FramesManifest = {
     duration,
@@ -261,6 +319,7 @@ export async function extractFrames(
     height: info.height,
     sparse,
     sheets: [],
+    cuts,
   };
 
   if (opts.dense) {
@@ -274,7 +333,8 @@ export async function extractFrames(
   }
 
   manifest.sheets = await makeContactSheets(refDir, manifest.dense ?? sparse);
-  await fs.writeFile(path.join(framesDir, 'frames.json'), JSON.stringify(manifest, null, 2));
+  if (opts.dense && duration > MAX_DENSE_SPAN) manifest.overview = await makeOverview(video, refDir, cuts, duration);
+  await writeManifest(refDir, manifest);
   return manifest;
 }
 

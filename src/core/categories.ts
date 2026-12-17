@@ -38,13 +38,16 @@ function specs(...keys: string[]): SectionSpec[] {
   return keys.map(key => ({ key, label: label(key), required: !OPTIONAL_SECTION_KEYS.has(key) }));
 }
 
+/** Categories whose refs are videos: frames over the whole runtime, measured sound. */
+export const isVideoCategory = (category: Category): boolean => category === 'motion' || category === 'videography';
+
 export const SECTION_SPECS: Record<Category, SectionSpec[]> = {
   web: specs('layout', 'type', 'components', 'motion', 'responsive'),
   app: specs('layout', 'type', 'components', 'navigation', 'states', 'platform', 'motion', 'responsive'),
   photography: specs('light', 'composition', 'colour_grade', 'subject_mood', 'texture'),
   videography: specs('cut_map', 'camera_movement', 'framing', 'light', 'colour_grade', 'transitions', 'pace', 'sound'),
   graphic: specs('grid_layout', 'type', 'technique', 'texture', 'hierarchy'),
-  motion: specs('look', 'type', 'rhythm', 'transitions', 'movement', 'holds', 'accent_rules', 'never_do', 'output'),
+  motion: specs('look', 'type', 'rhythm', 'transitions', 'movement', 'holds', 'accent_rules', 'never_do', 'output', 'sound'),
 };
 
 export type ToolName = 'lightroom' | 'photoshop' | 'davinci';

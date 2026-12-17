@@ -37,6 +37,9 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 - `library/` (override with `DC_LIBRARY_DIR`): `refs/NNNN-slug/ref.md` plus `source/`, `capture/`, `frames/`, `thumb.webp`; `families/*.md`; `trash/`; `index.sqlite` (derived, rebuildable).
 - **A ref can hold several items** (pages of one site, more images or videos). The first is `source` and `capture` in the front matter, with its files at the ref folder's top; each further one is in `items` (`n` from 2) with its own `source`, `capture`, `title` and `note`, and its files in `items/<n>/`, laid out the same way. Each item is captured on its own. `fm.capture` is the first item's; `overallCapture()` in `src/core/captureState.ts` sums them up. A removed item's folder goes to `trash/`. Change a ref with `updateRef()` (or the functions built on it), which serialises writes per ref so a capture can't drop an item being added.
 - **A ref can hold a recipe:** `fm.recipe` (`made_with`, `key`, `credit`, `licence`, `upstream`, `updated`) plus a `recipe/` folder with `guide.md` (at most 45,000 characters), `code/` and `code.zip`. Read and write it only through `src/core/recipes.ts`; a new recipe is built in a staging folder and swapped in, and the old one goes to `trash/`. Everything under `recipe/` is served as plain text (`nosniff`, `CSP: sandbox`) except code images and the zip, so a demo's HTML never runs in the app.
+- **Sound of a video** (Videography and Motion Graphics): `sound/` beside `frames/`, with `sound.json` (type `SoundReport` in `src/core/sound.ts`: loudness, silences, hits, tempo, cut sync, what plays when, transcript) and `map.jpg`. Capture writes it after the frames, in a child process (`src/capture/soundWorker.ts`) with its own time limit; a failure never fails the capture. Refs without one are measured when opened for analysis (`src/capture/measure.ts`). The maths is in `soundMath.ts`, the models (Whisper base and an AudioSet tagger, run locally through the optional `@huggingface/transformers`) in `listen.ts`.
+- `models/` (git-ignored; override with `DC_MODELS_DIR`, `/data/models` in the image): the listening models, about 250 MB, downloaded on first use.
+- `frames/frames.json` also holds `cuts` (every cut over the whole runtime) and, for videos over 90 seconds, `overview` sheets covering all of it.
 - `imports/` (git-ignored, left out of deploys and the image): third-party material prepared for `import-recipes`. Never commit it.
 - `browser-profile/` (override with `DC_PROFILE_DIR`): the Playwright profile captures use. No passwords are stored anywhere.
 - `extension/`: the Chrome extension that saves pages, images, videos, snapshots and recordings to the server. `extension/README.md` has the install steps and the manual checklist.
@@ -46,7 +49,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 
 ## Rules
 
-- On a server, the container restarts unless stopped. Locally the server runs on demand: with `DC_AUTO_STOP=1` it stops once no window (an `/api/events` stream) has been open and nothing has been capturing for 2 minutes. `/healthz` doesn't count as use. The env names are `DC_HOST`, `DC_TOKEN`, `DC_PUBLIC_URL`, `DC_LIBRARY_DIR`, `DC_PROFILE_DIR`, `DC_YTDLP`, `DC_AUTO_STOP` and `DC_AUTO_STOP_GRACE_MS` (tests).
+- On a server, the container restarts unless stopped. Locally the server runs on demand: with `DC_AUTO_STOP=1` it stops once no window (an `/api/events` stream) has been open and nothing has been capturing for 2 minutes. `/healthz` doesn't count as use. The env names are `DC_HOST`, `DC_TOKEN`, `DC_PUBLIC_URL`, `DC_LIBRARY_DIR`, `DC_PROFILE_DIR`, `DC_YTDLP`, `DC_MODELS_DIR`, `DC_SOUND_LISTEN` (`off` skips the listening models), `DC_AUTO_STOP` and `DC_AUTO_STOP_GRACE_MS` (tests).
 - **`DC_TOKEN` is required off loopback.** The server refuses to listen beyond `127.0.0.1`/`localhost`/`::1` without it. The browser uses the `dc_session` cookie, while the MCP and the sign-in helper send `Authorization: Bearer`. Media links in MCP output are signed and last 7 days. `/healthz`, `/login`, the manifest and `/icons/*` are open.
 - **Analysis is written only through the MCP** (`save_analysis`, `update_ref`). The app never analyses and never calls an Anthropic API.
 - `ref.md` front matter is the source of truth; the body is regenerated from it on every save.
@@ -54,6 +57,7 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 - Families proposed by analysis stay `proposed` until the user accepts them. Merging and renaming happen only on the user's confirmation.
 - Deleting a ref moves it to `library/trash/`. Nothing hard-deletes.
 - Mark estimated values (fonts guessed from an image, Lightroom settings guessed from a JPEG) as estimated.
+- A Videography analysis has a `sound` section and ends with a script-to-export recipe (`src/core/guide/video-recipe.md`), saved with `save_recipe`. Never replace an existing recipe unless the user asks.
 - No image or video generation prompts.
 - **Sign-ins happen in the sign-in helper on the user's computer**, never in the server (a home server has no screen). The helper opens the ref's site, then uploads that site's cookies to `POST /api/refs/:id/cookies`, and the capture runs again.
 - **Windows support is untested.** Keep it working in code and tests, and say so wherever it's offered.
@@ -61,4 +65,4 @@ Node 24 runs the TypeScript directly (type stripping), so there is no backend bu
 
 ## Using the MCP
 
-When the user says **"analyse new refs"**: `list_pending` → `get_ref_for_analysis` (paged) → `save_analysis` for each, then `update_family` where a family changed and `review_families` at the end. The same steps are in the `analyse-new-refs` MCP prompt. Media comes as signed download links, not file paths. With the local stdio MCP, the links point at `http://127.0.0.1:4637`, and the MCP starts that server when needed.
+When the user says **"analyse new refs"**: `list_pending` → `get_ref_for_analysis` (paged) → `save_analysis` for each (and `save_recipe` for each Videography ref without a recipe), then `update_family` where a family changed and `review_families` at the end. The same steps are in the `analyse-new-refs` MCP prompt. `get_ref_for_analysis` may answer that a video's sound is still being measured: wait a minute and call it again. Media comes as signed download links, not file paths. With the local stdio MCP, the links point at `http://127.0.0.1:4637`, and the MCP starts that server when needed.

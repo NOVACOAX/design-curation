@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { AnalysisValidationError, markForReanalysis, saveAnalysis, updateRefBreakdown } from '../core/analysis.ts';
 import type { BreakdownPatch } from '../core/analysis.ts';
 import { originalVideo, renderBrief } from '../core/brief.ts';
-import { CATEGORIES, CATEGORY_LABELS } from '../core/categories.ts';
+import { CATEGORIES, CATEGORY_LABELS, isVideoCategory } from '../core/categories.ts';
 import { authToken, paths } from '../core/config.ts';
 import { FamilyNotFoundError, listFamilies, mergeFamilies, readFamily, renameFamily, updateFamily } from '../core/families.ts';
 import { loadGuide } from '../core/guide/loadGuide.ts';
@@ -22,6 +22,10 @@ import { sliceTall, toModelJpeg } from '../capture/media.ts';
 import { makeLinker } from './links.ts';
 import type { Linker } from './links.ts';
 import type { FramesManifest } from '../capture/media.ts';
+import { soundReady } from '../capture/measure.ts';
+import { readSound } from '../capture/sound.ts';
+import { shotsMarkdown } from '../core/shots.ts';
+import { SOUND_DIR, SOUND_MAPS, soundMarkdown, transcriptPieces } from '../core/sound.ts';
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif', '.tif', '.tiff']);
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv']);
@@ -30,6 +34,8 @@ const GET_REF_IMAGES = 4;
 const PAGE_TEXT_CHARS = 3000;
 const FULL_PAGE_SLICE_HEIGHT = 1600;
 const FULL_PAGE_MAX_SLICES = 4;
+/** How long a tool call waits for sound that is still being measured before saying to come back. */
+const SOUND_WAIT_MS = 40_000;
 
 type Content = CallToolResult['content'];
 type Pic = { label: string; load: () => Promise<Buffer> };
@@ -192,6 +198,37 @@ async function analysisImages(ref: Ref): Promise<Pic[]> {
   return pics;
 }
 
+/** When each cell of a sheet was taken; sheets carry no stamps of their own. */
+function sheetTimes(cells: number[]): string {
+  return cells.length ? ` (4 across, read left to right: ${cells.map(t => `${t}s`).join(', ')})` : '';
+}
+
+/** What was measured in an item's video: its shots over the whole runtime, then its sound. */
+async function videoFacts(dir: string, where: string): Promise<string[]> {
+  const parts: string[] = [];
+  const manifest = await readFramesManifest(dir);
+  if (manifest?.cuts) parts.push(`## ${where}shots, measured over the whole runtime`, shotsMarkdown(manifest.cuts, manifest.duration));
+  const sound = await readSound(dir);
+  if (sound) parts.push(`## ${where}sound, measured`, soundMarkdown(sound));
+  return parts;
+}
+
+/** Transcripts of every item, in pieces that each fit on one page after the first. */
+async function transcripts(parts: Part[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const part of parts) {
+    const sound = await readSound(part.dir);
+    const pieces = sound ? transcriptPieces(sound) : [];
+    pieces.forEach((piece, i) => out.push([
+      `## ${parts.length > 1 ? `item ${part.n} ` : ''}transcript${pieces.length > 1 ? `, part ${i + 1} of ${pieces.length}` : ''} (machine-made, with times)`,
+      'For structure, pace and timing. Describe how it is written; never copy its lines into the breakdown or a recipe.',
+      '',
+      piece,
+    ].join('\n')));
+  }
+  return out;
+}
+
 /** One item's images, in the order the brief fixes. */
 async function partImages(dir: string): Promise<Pic[]> {
   const capture = path.join(dir, 'capture');
@@ -219,9 +256,15 @@ async function partImages(dir: string): Promise<Pic[]> {
   }
   const manifest = await readFramesManifest(dir);
   if (manifest) {
-    for (const sheet of manifest.sheets) {
-      const file = fromDir(dir, sheet.file);
-      if (await exists(file)) pics.push({ label: `contact sheet ${path.basename(file)}`, load: jpeg(file) });
+    for (const [sheets, what] of [[manifest.sheets, 'contact sheet'], [manifest.overview ?? [], 'whole-runtime sheet']] as const) {
+      for (const sheet of sheets) {
+        const file = fromDir(dir, sheet.file);
+        if (await exists(file)) pics.push({ label: `${what} ${path.basename(file)}${sheetTimes(sheet.cells)}`, load: jpeg(file) });
+      }
+    }
+    for (const name of SOUND_MAPS) {
+      const file = path.join(dir, SOUND_DIR, name);
+      if (await exists(file)) pics.push({ label: `sound/${name}: waveform over spectrogram (low notes at the bottom), an orange tick at every cut`, load: jpeg(file) });
     }
     for (const frame of manifest.sparse) {
       const file = fromDir(dir, frame.file);
@@ -262,6 +305,7 @@ async function pathsBlock(ref: Ref, link: Linker): Promise<string> {
     group('Source files', await filesIn(path.join(part.dir, 'source')));
     group('Capture files', await filesIn(path.join(part.dir, 'capture')));
     if (withFrames) group('Frames', await filesIn(path.join(part.dir, 'frames')));
+    group('Sound (measurements, transcript and pictures)', await filesIn(path.join(part.dir, SOUND_DIR)));
     const scroll = path.join(part.dir, 'capture', 'scroll.mp4');
     if (await exists(scroll)) lines.push(`${label('Scroll recording')}: ${link(scroll)}`);
   }
@@ -282,6 +326,20 @@ function familyMarkdown(family: Family, members: RefCard[]): string {
   return lines.join('\n');
 }
 
+/** What a saved video analysis still lacks, as next steps for the analyst. */
+async function videoGaps(ref: Ref): Promise<string[]> {
+  if (!isVideoCategory(ref.fm.category)) return [];
+  const gaps: string[] = [];
+  const sounds = await Promise.all(partsOf(ref).map(part => readSound(part.dir)));
+  if (!ref.fm.sections.sound?.length && sounds.some(sound => sound?.audible)) {
+    gaps.push('Missing: this video has measured sound but no `sound` section. Add sections.sound and call save_analysis again.');
+  }
+  if (ref.fm.category === 'videography' && !ref.fm.recipe) {
+    gaps.push('Missing: the recipe. Write the script-to-export guide described on page 1 and save it with save_recipe.');
+  }
+  return gaps;
+}
+
 const readOnly = { readOnlyHint: true } as const;
 
 const ANALYSE_PROMPT = `Analyse the new refs in the Design Curation library.
@@ -290,7 +348,9 @@ const ANALYSE_PROMPT = `Analyse the new refs in the Design Curation library.
 2. For each ready ref:
    - Call \`get_ref_for_analysis\` with page 1 and keep paging (page 2, 3, ...) until the last page, so you have seen every image.
    - Write the analysis following the guide on page 1: use values, not mood words, and mark estimates as estimated.
+   - For a video, write the \`sound\` section from the measured sound and the transcript, not from guesses.
    - Call \`save_analysis\`. If it returns errors, fix exactly the fields named and save again.
+   - For a Videography ref without a recipe, write the script-to-export guide the page 1 instructions describe and save it with \`save_recipe\`.
    - If the ref joined an existing family and changes what that family has in common, call \`update_family\` to revise its traits and how_to_apply.
 3. When every ref is saved, call \`review_families\`.
 4. Report to the user: which refs you analysed, any family changes (new, revised), and merge suggestions. Only suggest merges or renames; \`merge_families\` and \`rename_family\` run only after the user confirms in chat.`;
@@ -455,8 +515,14 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
     annotations: readOnly,
   }, tool(async ({ ref: input, page }) => {
     const ref = await findRef(input, { allowTitleSearch: true });
+    const isVideo = isVideoCategory(ref.fm.category);
+    const sound = isVideo && page === 1 ? await soundReady(ref, SOUND_WAIT_MS) : { state: 'ready' as const };
+    if (sound.state === 'measuring') {
+      return text(`The sound of #${ref.fm.id} is still being measured (levels, what plays, transcript). A short clip takes under a minute, a 20-minute video several. Wait a minute, then call get_ref_for_analysis again with page 1.`);
+    }
     const pics = await analysisImages(ref);
-    const pages = Math.max(1, Math.ceil(pics.length / IMAGES_PER_PAGE));
+    const scripts = isVideo ? await transcripts(partsOf(ref)) : [];
+    const pages = Math.max(1, Math.ceil(pics.length / IMAGES_PER_PAGE), scripts.length ? scripts.length + 1 : 1);
     if (page > pages) return fail(`Page ${page} is out of range: #${ref.fm.id} has ${pages} page${pages === 1 ? '' : 's'}.`);
 
     const parts: string[] = [];
@@ -465,6 +531,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
         id: ref.fm.id, slug: ref.fm.slug, title: ref.fm.title, category: ref.fm.category, status: ref.fm.status,
         source: ref.fm.source, capture: ref.fm.capture, user_notes: ref.fm.user_notes, locked_fields: ref.fm.locked_fields,
         ...(ref.fm.items?.length && { items: ref.fm.items }),
+        ...(isVideo && { has_recipe: Boolean(ref.fm.recipe) }),
       };
       parts.push(await loadGuide(ref.fm.category));
       parts.push('## Source metadata', '```json', scrub(JSON.stringify(meta, null, 2)), '```');
@@ -489,13 +556,19 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
           const cut = pageText.length > textLimit;
           parts.push(`## ${where}capture/page.md`, pageText.slice(0, textLimit) + (cut ? `\n[truncated at ${textLimit} characters]` : ''));
         } catch { /* no page text for this item */ }
+        if (isVideo) parts.push(...await videoFacts(part.dir, where));
       }
+      if (sound.state === 'failed') parts.push(`The sound couldn't be measured (${scrub(sound.reason)}). Say so in analysis_notes and leave the \`sound\` section out.`);
       const families = await listFamilies();
       parts.push('## Families (assign one by slug, or propose a new one)');
       parts.push(...(families.length
         ? families.map(f => `- ${f.slug} (${f.status}, ${f.members.length} members): ${f.idea}\n  traits: ${f.traits.join('; ')}`)
         : ['none yet: propose a new family']));
     }
+
+    // Page 1 is full already, so the words start on page 2.
+    const script = page > 1 ? scripts[page - 2] : undefined;
+    if (script) parts.push(script);
 
     const slice = pics.slice((page - 1) * IMAGES_PER_PAGE, page * IMAGES_PER_PAGE);
     const { images, skipped } = await renderPics(slice);
@@ -505,7 +578,7 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
       ...(shown.length ? shown.map((p, i) => `${i + 1}. ${p.label}`) : ['none: no captured images for this ref']),
     );
     if (skipped.length) parts.push(`Could not read: ${skipped.join(', ')}`);
-    parts.push(page < pages ? `Page ${page} of ${pages}. More images remain: call get_ref_for_analysis again with page: ${page + 1}.` : `Page ${page} of ${pages}.`);
+    parts.push(page < pages ? `Page ${page} of ${pages}. More remains: call get_ref_for_analysis again with page: ${page + 1}.` : `Page ${page} of ${pages}.`);
     return { content: [{ type: 'text', text: parts.join('\n\n') }, ...images] };
   }));
 
@@ -527,16 +600,17 @@ export function createMcpServer(opts: McpServerOptions = {}): McpServer {
       const note = result.familyCreated ? ' (new, proposed)' : locked ? (result.family ? ' (locked)' : ' (locked; no family file)') : '';
       where = `family ${slug}${note}`;
     }
-    return text(`Saved #${result.ref.fm.id} → ${where}\nNext: if this ref changes what its family has in common, call update_family to revise traits and how_to_apply. After the last ref, call review_families.`);
+    const missing = await videoGaps(result.ref);
+    return text(`Saved #${result.ref.fm.id} → ${where}${missing.map(line => `\n${line}`).join('')}\nNext: if this ref changes what its family has in common, call update_family to revise traits and how_to_apply. After the last ref, call review_families.`);
   }));
 
   server.registerTool('save_recipe', {
     description:
-      "Save a full recipe guide (markdown) on a ref, for when the user asks you to write down how to rebuild it. Replaces the guide and keeps any code already attached, and the credit, licence and upstream link unless you pass new ones. At most 45,000 characters. Use get_ref afterwards to check it.",
+      "Save a full recipe guide (markdown) on a ref: the script-to-export guide every Videography analysis ends with, or when the user asks you to write down how to rebuild something. Replaces the guide and keeps any code already attached, and the credit, licence and upstream link unless you pass new ones. At most 45,000 characters. Use get_ref afterwards to check it.",
     inputSchema: {
       ref: z.string().describe('Id, slug or title'),
       guide: z.string().describe('The whole guide, in markdown'),
-      made_with: z.array(z.string()).min(1).describe('What it is built with, such as remotion or hyperframes'),
+      made_with: z.array(z.string()).min(1).describe('What it is built with, such as davinci resolve, remotion or hyperframes'),
       credit: z.string().optional(),
       licence: z.string().optional(),
       upstream: z.string().optional().describe('An http(s) link to where it came from'),

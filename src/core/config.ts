@@ -43,12 +43,22 @@ export const CAPTURE_TIMEOUTS = {
   whatshipsVideoMs: 10 * 60_000,
   /** Fetching a whatships page. */
   whatshipsPageMs: 60_000,
-  /** Everything for one ref in the pipeline. */
+  /** Everything for one ref in the pipeline, except measuring its sound. */
   captureMs: 20 * 60_000,
+  /**
+   * Measuring and listening to one video's soundtrack. Past it, what was finished is kept. An older
+   * home server needs a little over half the video's length, so this covers about 80 minutes of video.
+   */
+  soundMs: 45 * 60_000,
 };
 
 /** Repository root (this file lives in `<root>/src/core`). */
 export const REPO_ROOT: string = resolve(import.meta.dirname, '..', '..');
+
+/** Where the listening models are kept after their first download (`DC_MODELS_DIR`). Read at call time. */
+export function modelsDir(): string {
+  return process.env.DC_MODELS_DIR || join(REPO_ROOT, 'models');
+}
 
 export interface LibraryPaths {
   library: string;

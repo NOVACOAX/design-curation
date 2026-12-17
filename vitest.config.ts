@@ -9,6 +9,8 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
+          // The listening models are a 250 MB download; tests cover everything around them.
+          env: { DC_SOUND_LISTEN: 'off' },
           include: ['tests/**/*.test.{ts,tsx}'],
           exclude: ['tests/smoke/**', 'tests/web/**', 'tests/extension/**', '**/node_modules/**'],
         },
@@ -17,6 +19,7 @@ export default defineConfig({
         test: {
           name: 'smoke',
           environment: 'node',
+          env: { DC_SOUND_LISTEN: 'off' },
           include: ['tests/smoke/**/*.test.ts'],
         },
       },
